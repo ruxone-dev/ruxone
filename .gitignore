@@ -1,0 +1,26 @@
+/target/
+/firmware/
+/captures/
+*.bin
+*.cab
+*.pcap
+*.pcapng
+*.jsonl
+*.log
+__pycache__/
+# Kernel module build outputs
+*.o
+*.ko
+*.mod
+*.mod.c
+*.mod.o
+*.cmd
+*.d
+*.rmeta
+*.a
+.*.cmd
+.*.d
+.tmp_versions/
+Module.symvers
+modules.order
+.cache.mk

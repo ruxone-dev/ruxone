@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# One module from a Rust crate (ruxone_main.rs and its submodules) and the
+# C shim.
+obj-m += ruxone.o
+ruxone-y := ruxone_main.o ruxone_shim.o ruxone_crypto.o ruxone_input.o \
+	    ruxone_battery.o ruxone_led.o ruxone_receiver.o ruxone_controller.o \
+	    ruxone_notify.o ruxone_hid.o ruxone_sound.o
+
+# The kernel's Rust USB API differs between 7.2 and later series.
+ifeq ($(VERSION).$(PATCHLEVEL),7.2)
+rustflags-y += --cfg ruxone_k72
+endif
