@@ -1009,11 +1009,8 @@ pub(crate) enum Note {
     AccessoryAsked(u8),
     /// No memory for an accessory's identify reply.
     AccessoryNoMemory(u8),
-    /// The headset stays without sound: it lists no format that is known
-    /// here, or agreed to none.
-    HeadsetFailed {
-        formatless: bool,
-    },
+    /// The headset stays without sound, and why.
+    HeadsetFailed(&'static str),
     Parse(ParseError),
     Chunk(ChunkError),
 }
@@ -1591,9 +1588,7 @@ impl<B: Buffer, C: Crypto> Client<B, C> {
                     link.headset_on(headset);
                 }
                 Action::GiveUp => {
-                    note(Note::HeadsetFailed {
-                        formatless: headset.formatless(),
-                    });
+                    note(Note::HeadsetFailed(headset.failure()));
                     if own && host.stage == Stage::Identified {
                         // The device itself is still authenticated. Tried
                         // again at the keep-alive.

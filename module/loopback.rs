@@ -2191,7 +2191,7 @@ mod tests {
         }
         assert_eq!(t.host.headset_channels(), Some(2));
         t.until(4000);
-        let failed = Note::HeadsetFailed { formatless: false };
+        let failed = Note::HeadsetFailed("no common audio format");
         assert!(t.notes.contains(&failed));
         assert_eq!(t.host.headset_channels(), None);
         assert_eq!(t.host.stage(), Stage::Authenticated);

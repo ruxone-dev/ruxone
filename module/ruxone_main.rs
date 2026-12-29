@@ -3516,16 +3516,12 @@ fn log_note(dev: &device::Device, wcid: u8, note: Note) {
         Note::AccessoryNoMemory(n) => {
             dev_dbg!(dev, "client {}: no memory for accessory {}\n", wcid, n)
         }
-        Note::HeadsetFailed { formatless } => dev_warn!(
+        Note::HeadsetFailed(why) => limited!(dev_warn!(
             dev,
             "client {}: headset without sound: {}\n",
             wcid,
-            if formatless {
-                "it lists no audio format"
-            } else {
-                "no common audio format"
-            }
-        ),
+            why
+        )),
         Note::Parse(e) => dev_dbg!(dev, "client {}: GIP frame refused ({:?})\n", wcid, e),
         Note::Chunk(e) => dev_dbg!(dev, "client {}: GIP chunk refused ({:?})\n", wcid, e),
     }
