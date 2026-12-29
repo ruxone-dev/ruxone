@@ -521,9 +521,9 @@ static void ruxone_shim_park(struct ruxone_in *in, struct urb *urb,
 		return;
 	/* An immediate request overrides a pending slow one, not vice versa. */
 	if (!delay_ms)
-		mod_delayed_work(system_wq, &in->recover, 0);
+		mod_delayed_work(system_percpu_wq, &in->recover, 0);
 	else
-		queue_delayed_work(system_wq, &in->recover,
+		queue_delayed_work(system_percpu_wq, &in->recover,
 				   msecs_to_jiffies(delay_ms));
 }
 
@@ -818,7 +818,7 @@ void ruxone_shim_inject_in_error(struct ruxone_shim *shim, int err)
 		WRITE_ONCE(in->inject, 0);
 		WRITE_ONCE(in->hold, false);
 		if (!READ_ONCE(shim->stopping))
-			queue_delayed_work(system_wq, &in->recover, 0);
+			queue_delayed_work(system_percpu_wq, &in->recover, 0);
 	}
 }
 

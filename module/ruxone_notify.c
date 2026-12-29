@@ -71,7 +71,7 @@ void ruxone_notify_changed(struct ruxone_notify *notify, unsigned int what)
 			delay = min(notify->next - now,
 				    msecs_to_jiffies(RUXONE_NOTIFY_MS));
 		/* Does nothing if one is already on its way. */
-		queue_delayed_work(system_wq, &notify->work, delay);
+		queue_delayed_work(system_percpu_wq, &notify->work, delay);
 	}
 	spin_unlock(&notify->lock);
 }
