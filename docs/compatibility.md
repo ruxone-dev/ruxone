@@ -35,6 +35,8 @@ The first milestone needs an Xbox One and a Series S controller **at the same ti
 
 A real Chatpad, headsets other than the [wired one](#headset-sound-on-hardware), two real receivers, a counterfeit receiver, a channel move caused by real interference, battery levels other than High, a controller that charges, pairing an Xbox One, pairing a controller that was never paired to this receiver, an Elite or Adaptive Controller, a beacon seen by a Wi-Fi monitor, pairing, a headset and channel moves on a real PC, a real receiver on kernels other than 7.2.11, 7.3.0 (Ubuntu), 7.3.9 and 7.3.11, other receivers.
 
+**LucidSound LS35X: hardware-unverified.** The way chunks are acknowledged and repeated announces ignored ([GIP layer](architecture.md#gip-layer)) follows reports about this headset in xone. Only unit tests with made-up losses cover it here. The same goes for a stick, wheel or PDP Jaguar that stops in the middle of its authentication.
+
 ## Installed as a user would, on a real PC
 
 2026-12-26, one run on a laptop of 2010, the one of the [sleep tests](#sleep-and-waking-a-real-pc-on-hardware) (Fedora 45, kernel 7.2.11, SELinux enforcing), receiver `045e:02fe`, an Xbox One and a Series S controller. The module from source with `scripts/install.sh` (ruxone 50594b7), `ruxoned` and the apps from test builds of the RPM packages.
