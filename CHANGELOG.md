@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.0 (2026-12-29)
+
+Install it, then restart the PC: until then the old driver stays loaded. Tried on one Arch Linux PC with the slim receiver, a Series S and an Xbox One. What is marked hardware-unverified was tried with simulated devices only.
+
+### Features
+
+- Add a package for Fedora (hardware-unverified) [2019f04]
+
+### Fixes
+
+- Stop using a kernel workqueue that Linux 7.3 warns about [3fc1c3b]
+- Limit how many log messages the radio can cause (hardware-unverified) [34ba72f]
+- Connect controllers and headsets that lose part of a message or announce themselves twice (hardware-unverified) [96f9a31]
+- Start a stalled authentication of arcade sticks, wheels and the PDP Jaguar again after 3 seconds (hardware-unverified) [f7e4852]
+- Give a headset's place to another one if its link is not encrypted within 30 seconds (hardware-unverified) [2808063]
+- Repeat a failed command that encrypts a controller's link (hardware-unverified) [a7d32ee]
+- Try again to make a headset's sound card if that failed (hardware-unverified) [80e59f7]
+- Let go of held buttons when a controller is switched off [5c82237]
+- Do not lose a leaving controller among many requests to connect (hardware-unverified) [85bab02]
+- Say in the receiver's status when the kernel's cryptography failed its test (hardware-unverified) [3baba8d]
+
+<!-- commits up to e51814bc99a245471b4cf832ae16c2d2fd83e0d2 -->
+
 ## 0.1.0 (2026-12-28)
 
 The first release. It is experimental. "Tested" means with one `045e:02fe` receiver, an Xbox One and a Series S controller, in virtual machines, on one laptop and on one PC; an entry that names one controller was tried with that one only.
