@@ -3081,8 +3081,9 @@ impl State {
                 driver: &mut self.drivers[i],
                 protected: false,
             };
+            let chunks = client.chunk_step(now_ms(), &mut link);
             let next = client.auth_step(now_ms(), &mut link, &mut |note| log_note(dev, wcid, note));
-            wait = [wait, next].into_iter().flatten().min();
+            wait = [wait, chunks, next].into_iter().flatten().min();
         }
         wait
     }

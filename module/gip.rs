@@ -42,7 +42,13 @@ const MAX_CHUNKED: usize = 0xffff;
 pub(crate) const MAX_FRAME_OUT: usize = 6 + MAX_SEND_PAYLOAD;
 /// Authentication attempts per controller session.
 const AUTH_ATTEMPTS: u8 = 3;
-/// A gamepad's exchange that has not moved for this long is started again,
+/// An announce this soon after an identify request repeats the one before (xone).
+const ANNOUNCE_WAIT_MS: u64 = 100;
+/// A transfer that stands still this long is acknowledged again, at most
+/// [`CHUNK_REPEATS`] times (xone).
+const CHUNK_WAIT_MS: u64 = 100;
+const CHUNK_REPEATS: u8 = 5;
+/// An exchange that has not moved for this long is started again,
 /// also if the controller sends no keep-alives (as ruxone-us). Those come
 /// every second and are quicker.
 const AUTH_WAIT_MS: u64 = 3000;
@@ -545,7 +551,8 @@ pub(crate) enum ReceiveEvent<'a> {
 /// capture): every data chunk that asks for it and the last one; the empty
 /// completion chunk is not acknowledged. An empty `B` only counts: the
 /// transfer is acknowledged but its bytes are not kept (what an accessory
-/// sends once it is attached, or before its announce).
+/// sends once it is attached, or before its announce). If a chunk is missing,
+/// what came before it is acknowledged again, once.
 pub(crate) struct ChunkReceiver<B> {
     client_id: u8,
     data: B,
@@ -555,6 +562,13 @@ pub(crate) struct ChunkReceiver<B> {
     command: u8,
     options: u8,
     sequence: u8,
+    /// The client was told where a chunk is missing and sends again from there.
+    asked: bool,
+    /// Acknowledgements repeated since the last progress.
+    repeats: u8,
+    /// Since when it waits for the next chunk; `None` after each one until
+    /// [`ChunkReceiver::again`] looks.
+    since: Option<u64>,
 }
 
 impl<B: core::ops::DerefMut<Target = [u8]>> ChunkReceiver<B> {
@@ -569,6 +583,9 @@ impl<B: core::ops::DerefMut<Target = [u8]>> ChunkReceiver<B> {
             command: 0,
             options: 0,
             sequence: 0,
+            asked: false,
+            repeats: 0,
+            since: None,
         })
     }
 
@@ -593,6 +610,9 @@ impl<B: core::ops::DerefMut<Target = [u8]>> ChunkReceiver<B> {
         self.active = false;
         self.len = 0;
         self.received = 0;
+        self.asked = false;
+        self.repeats = 0;
+        self.since = None;
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -604,7 +624,9 @@ impl<B: core::ops::DerefMut<Target = [u8]>> ChunkReceiver<B> {
         self.data.get(..self.len).unwrap_or_default()
     }
 
-    fn acknowledgement(&self) -> Ack {
+    /// Tells the client how far it got; it goes on from there.
+    fn acknowledgement(&mut self) -> Ack {
+        self.since = None;
         // Both at most MAX_CHUNKED.
         Ack {
             command: self.command,
@@ -613,6 +635,34 @@ impl<B: core::ops::DerefMut<Target = [u8]>> ChunkReceiver<B> {
             length: self.received as u16,
             remaining: (self.len - self.received) as u16,
         }
+    }
+
+    /// A chunk is missing before this one. The client sends everything after
+    /// the acknowledged part again (xone), so this one is not kept. Those that
+    /// were on their way already bring no further acknowledgement, or it would
+    /// start over for each; [`ChunkReceiver::again`] repeats a lost one.
+    fn gap(&mut self) -> Option<Ack> {
+        (!core::mem::replace(&mut self.asked, true)).then(|| self.acknowledgement())
+    }
+
+    /// The acknowledgement to repeat if the transfer stands still, and after
+    /// how many ms to ask again, if before the next chunk. A client waits for
+    /// the acknowledgement of a chunk before it goes on, some after every one,
+    /// and all of them before the empty chunk that ends a transfer. If the
+    /// chunk or the acknowledgement was lost, it waits forever (xone).
+    fn again(&mut self, now: u64) -> (Option<Ack>, Option<u64>) {
+        if !self.active || self.repeats >= CHUNK_REPEATS {
+            return (None, None);
+        }
+        let due = *self.since.get_or_insert(now) + CHUNK_WAIT_MS;
+        if now < due {
+            return (None, Some(due - now));
+        }
+        self.repeats += 1;
+        let ack = self.acknowledgement();
+        self.since = Some(now);
+        let more = self.repeats < CHUNK_REPEATS;
+        (Some(ack), more.then_some(CHUNK_WAIT_MS))
     }
 
     /// A resent chunk matches what was received (a counting receiver
@@ -655,7 +705,7 @@ impl<B: core::ops::DerefMut<Target = [u8]>> ChunkReceiver<B> {
                 && payload.len() <= self.received
                 && self.same(0, payload)
             {
-                return Ok(Some(self.acknowledgement()));
+                return Ok((!self.asked).then(|| self.acknowledgement()));
             }
             // Any other first chunk starts a new transfer and drops an
             // unfinished one (xone `gip_init_chunk_buffer` replaces the
@@ -678,36 +728,38 @@ impl<B: core::ops::DerefMut<Target = [u8]>> ChunkReceiver<B> {
             return Err(ChunkError::ConflictingChunk);
         }
         let offset = if start { 0 } else { offset };
-        // A resent chunk we already have.
-        if offset < self.received
-            && !payload.is_empty()
-            && offset
-                .checked_add(payload.len())
-                .is_some_and(|end| end <= self.received)
-            && self.same(offset, payload)
-        {
-            return Ok(Some(self.acknowledgement()));
-        }
-        if offset != self.received {
-            return Err(ChunkError::OutOfOrder);
-        }
-        let end = offset
-            .checked_add(payload.len())
-            .ok_or(ChunkError::InvalidLength)?;
-        if end > self.len {
-            return Err(ChunkError::InvalidLength);
-        }
         if payload.is_empty() {
-            if start || self.received != self.len {
+            if start {
                 return Err(ChunkError::InvalidLength);
+            }
+            // Not by its offset: some devices send a wrong one (xone).
+            if self.received != self.len {
+                return Ok(self.gap());
             }
             self.active = false;
             return Ok(None);
+        }
+        let end = offset
+            .checked_add(payload.len())
+            .filter(|&end| end <= self.len)
+            .ok_or(ChunkError::InvalidLength)?;
+        // A resent chunk we already have.
+        if end <= self.received && self.same(offset, payload) {
+            return Ok((!self.asked).then(|| self.acknowledgement()));
+        }
+        if offset > self.received {
+            return Ok(self.gap());
+        }
+        if offset < self.received {
+            return Err(ChunkError::OutOfOrder);
         }
         if self.stores() {
             self.data[offset..end].copy_from_slice(payload);
         }
         self.received = end;
+        self.asked = false;
+        self.repeats = 0;
+        self.since = None;
         if h.options & ACK != 0 || end == self.len {
             Ok(Some(self.acknowledgement()))
         } else {
@@ -747,6 +799,9 @@ impl<B: Buffer> ChunkReceiver<B> {
             command: 0,
             options: 0,
             sequence: 0,
+            asked: false,
+            repeats: 0,
+            since: None,
         }
     }
 }
@@ -1069,6 +1124,40 @@ impl HeadsetSlot {
     }
 }
 
+/// Whether an identify request went out less than [`ANNOUNCE_WAIT_MS`] ago. An
+/// announce then repeats the one before it: the LucidSound LS35X announces
+/// itself twice within a few ms, and a second request makes it start over and
+/// leave after 2 s (xone). A later one can mean that the request was lost.
+#[derive(Default)]
+struct JustAsked {
+    recent: bool,
+    /// Since when; `None` until [`JustAsked::poll`] looks.
+    since: Option<u64>,
+}
+
+impl JustAsked {
+    fn now() -> Self {
+        Self {
+            recent: true,
+            since: None,
+        }
+    }
+
+    fn is_recent(&self) -> bool {
+        self.recent
+    }
+
+    /// Returns after how many ms to call it again.
+    fn poll(&mut self, now: u64) -> Option<u64> {
+        if !self.recent {
+            return None;
+        }
+        let due = *self.since.get_or_insert(now) + ANNOUNCE_WAIT_MS;
+        self.recent = now < due;
+        self.recent.then(|| due - now)
+    }
+}
+
 /// An accessory plugged into the controller (headset, Chatpad): it has its
 /// own GIP client id behind the controller's radio link and shares the
 /// controller's data sequence, as in xone. Announce, identify request,
@@ -1088,6 +1177,7 @@ struct Accessory<B> {
     /// As for the controller.
     chunk_since_announce: bool,
     chunk_progress: Option<Ack>,
+    asked: JustAsked,
 }
 
 impl<B: Buffer> Accessory<B> {
@@ -1101,6 +1191,7 @@ impl<B: Buffer> Accessory<B> {
             chunks: ChunkReceiver::counting(client),
             chunk_since_announce: false,
             chunk_progress: None,
+            asked: JustAsked::default(),
         }
     }
 
@@ -1112,6 +1203,10 @@ impl<B: Buffer> Accessory<B> {
         link: &mut L,
         note: &mut impl FnMut(Note),
     ) -> bool {
+        let device = Announce::parse(payload).map(|a| a.id());
+        if self.asked.is_recent() && self.announced && self.device == device {
+            return false;
+        }
         if self.announced
             && !self.attached
             && self.chunks.is_active()
@@ -1120,7 +1215,6 @@ impl<B: Buffer> Accessory<B> {
             // The identify reply is still arriving.
             return false;
         }
-        let device = Announce::parse(payload).map(|a| a.id());
         // The same one again stays attached and is asked again, as in xone
         // (which ignores the reply). Otherwise it is new or another
         // one, or its identify reply was lost.
@@ -1202,6 +1296,7 @@ pub(crate) struct Client<B, C> {
     /// The last chunk acknowledgement: only a chunk that changes it counts
     /// as progress (a resent first chunk does not).
     chunk_progress: Option<Ack>,
+    asked: JustAsked,
     /// GIP client ids 1 to 15.
     accessories: [Accessory<B>; MAX_CLIENT_IDS as usize - 1],
     host: Host<C>,
@@ -1276,6 +1371,7 @@ impl<B: Buffer, C: Crypto> Client<B, C> {
             chunks: ChunkReceiver::new(CONTROLLER, buffer)?,
             chunk_since_announce: false,
             chunk_progress: None,
+            asked: JustAsked::default(),
             // Ids 1..15, all valid.
             accessories: core::array::from_fn(|i| Accessory::new(i as u8 + 1)),
             host: Host {
@@ -1324,6 +1420,15 @@ impl<B: Buffer, C: Crypto> Client<B, C> {
     /// cannot do it.
     pub(crate) fn set_auth_must_fail(&mut self, fail: bool) {
         self.host.auth_must_fail = fail;
+    }
+
+    /// Tests: as if the last identify requests were long ago.
+    #[cfg(test)]
+    pub(crate) fn later(&mut self) {
+        self.asked = JustAsked::default();
+        for accessory in &mut self.accessories {
+            accessory.asked = JustAsked::default();
+        }
     }
 
     /// Authentication was given up in this session.
@@ -1509,7 +1614,28 @@ impl<B: Buffer, C: Crypto> Client<B, C> {
         [wait, auth].into_iter().flatten().min()
     }
 
-    /// A gamepad or headset whose authentication has not moved for [`AUTH_WAIT_MS`]:
+    /// Acknowledge again what the controller or an accessory stopped sending in
+    /// the middle of ([`ChunkReceiver::again`]). Returns after how many ms to
+    /// call it again; also after every frame.
+    pub(crate) fn chunk_step<L: Link>(&mut self, now: u64, link: &mut L) -> Option<u64> {
+        let host = &mut self.host;
+        let mut wait = self.asked.poll(now);
+        let mut look = |(ack, next): (Option<Ack>, Option<u64>)| {
+            if let Some(ack) = ack {
+                // One that fails counts, too.
+                let _ = host.send_ack(ack, link);
+            }
+            wait = [wait, next].into_iter().flatten().min();
+        };
+        look(self.chunks.again(now));
+        for accessory in &mut self.accessories {
+            look(accessory.chunks.again(now));
+            look((None, accessory.asked.poll(now)));
+        }
+        wait
+    }
+
+    /// An authentication that has not moved for [`AUTH_WAIT_MS`]:
     /// start it, start it again or give it up, as at a keep-alive. Not every
     /// controller sends those. Returns after how many ms to call it again;
     /// also after every frame.
@@ -1587,6 +1713,7 @@ impl<B: Buffer, C: Crypto> Client<B, C> {
         self.chunks.clear();
         self.chunk_since_announce = false;
         self.chunk_progress = None;
+        self.asked = JustAsked::default();
     }
 
     /// Handle one frame from the controller: acknowledge what asks for it,
@@ -1741,6 +1868,7 @@ impl<B: Buffer, C: Crypto> Client<B, C> {
                 let options = h.client_id() | option::INTERNAL;
                 let sent = self.host.command(link, command::IDENTIFY, options, &[]);
                 if sent.is_ok() {
+                    accessory.asked = JustAsked::now();
                     note(Note::AccessoryAsked(h.client_id()));
                 }
                 sent
@@ -1794,6 +1922,9 @@ impl<B: Buffer, C: Crypto> Client<B, C> {
         link: &mut L,
         note: &mut impl FnMut(Note),
     ) -> Result<(), L::Error> {
+        if self.host.stage < Stage::Unauthenticated && self.asked.is_recent() {
+            return Ok(());
+        }
         // xone requests identification on every announce. Not while a
         // reply is being reassembled and still moving: a second request
         // would restart it. An announce with no chunk since the previous
@@ -1838,6 +1969,7 @@ impl<B: Buffer, C: Crypto> Client<B, C> {
         self.host.announce = Some(announce);
         note(Note::Announce(announce));
         self.host.internal(link, command::IDENTIFY, &[])?;
+        self.asked = JustAsked::now();
         self.host.stage = Stage::IdentifyRequested;
         note(Note::IdentifyRequested);
         Ok(())
@@ -2729,6 +2861,9 @@ mod tests {
     fn step(c: &mut TestClient, frame: &[u8]) -> (Vec<Vec<u8>>, Vec<Note>) {
         let mut wire = Wire::default();
         let mut notes = Vec::new();
+        if frame[0] == command::ANNOUNCE {
+            c.later();
+        }
         c.receive(frame, &mut wire, &mut |n| notes.push(n)).unwrap();
         (wire.sent, notes)
     }
@@ -2978,8 +3113,13 @@ mod tests {
                 ..
             }))
         ));
-        assert_eq!(
+        assert!(matches!(
             rx.accept(p(h(0xb0, 3, 1), &[3])),
+            Ok(ReceiveEvent::Acknowledge(Ack { length: 2, .. }))
+        ));
+        // Other bytes for a part that is there.
+        assert_eq!(
+            rx.accept(p(h(0xb0, 1, 1), &[3])),
             Err(ChunkError::OutOfOrder)
         );
         assert!(!rx.is_active());
@@ -2991,10 +3131,11 @@ mod tests {
         );
         // Complete only when everything arrived.
         rx.accept(p(h(0xf0, 4, 2), &[1, 2])).unwrap();
-        assert_eq!(
+        assert!(matches!(
             rx.accept(p(h(0xa0, 2, 0), &[])),
-            Err(ChunkError::InvalidLength)
-        );
+            Ok(ReceiveEvent::Acknowledge(Ack { length: 2, .. }))
+        ));
+        rx.clear();
         rx.accept(p(h(0xf0, 4, 2), &[1, 2])).unwrap();
         // A resent first chunk is acknowledged again.
         assert!(matches!(
@@ -3017,6 +3158,110 @@ mod tests {
         let mut other = h(0xf1, 4, 1);
         other.options = 0xf1;
         assert_eq!(rx.accept(p(other, &[1])), Err(ChunkError::InvalidHeader));
+    }
+
+    /// A chunk is missing in the middle, as with a device that goes on without
+    /// waiting (xone, LucidSound LS35X).
+    #[test]
+    fn missing_chunk_is_asked_for_once() {
+        let data: Vec<u8> = (0..275u16).map(|n| (n * 7 + 3) as u8).collect();
+        let first = with(&[0x04, 0xf0, 0x02, 0x7a, 0x93, 0x02], &data[..122]);
+        let second = with(&[0x04, 0xb0, 0x02, 0xfa, 0x00, 0x7a], &data[122..244]);
+        let third = with(&[0x04, 0xb0, 0x02, 0x1f, 0xf4, 0x01], &data[244..]);
+        let end = [0x04, 0xa0, 0x02, 0x00, 0x93, 0x02];
+        // The offset of the end does not count.
+        let wrong = [0x04, 0xa0, 0x02, 0x00, 0x90, 0x00];
+        let mut rx = ChunkReceiver::new(0, std::vec![0u8; 512]).unwrap();
+        for (frame, acked) in [
+            (&first[..], Some(122)),
+            (&third, Some(122)),
+            (&third, None),
+            (&first, None),
+            (&end, None),
+            (&second, Some(244)),
+            (&end, Some(244)),
+            (&third, Some(275)),
+        ] {
+            let got = match rx.accept(parse_packet(frame).unwrap().0).unwrap() {
+                ReceiveEvent::Acknowledge(ack) => {
+                    assert_eq!(ack.length + ack.remaining, 275);
+                    Some(ack.length)
+                }
+                ReceiveEvent::Pending => None,
+                ReceiveEvent::Complete(_) => panic!("not complete"),
+            };
+            assert_eq!(got, acked);
+        }
+        assert_eq!(
+            rx.accept(parse_packet(&wrong).unwrap().0),
+            Ok(ReceiveEvent::Complete(&data[..]))
+        );
+    }
+
+    /// Five times at most, counted anew after each chunk.
+    #[test]
+    fn standing_transfer_is_acknowledged_again() {
+        let first = with(&[0x04, 0xf0, 0x02, 0x7a, 0x93, 0x02], &[0; 122]);
+        let second = with(&[0x04, 0xb0, 0x02, 0xfa, 0x00, 0x7a], &[0; 122]);
+        let mut rx = ChunkReceiver::new(0, std::vec![0u8; 512]).unwrap();
+        assert_eq!(rx.again(0), (None, None));
+        rx.accept(parse_packet(&first).unwrap().0).unwrap();
+        assert_eq!(rx.again(1000), (None, Some(100)));
+        assert_eq!(rx.again(1060), (None, Some(40)));
+        for i in 1..4 {
+            let (ack, wait) = rx.again(1000 + i * 100);
+            let ack = ack.unwrap();
+            assert_eq!((ack.length, ack.remaining, wait), (122, 153, Some(100)));
+        }
+        rx.accept(parse_packet(&second).unwrap().0).unwrap();
+        assert_eq!(rx.again(2000), (None, Some(100)));
+        for i in 1..=5 {
+            let (ack, wait) = rx.again(2000 + i * 100);
+            assert_eq!(ack.unwrap().length, 244);
+            assert_eq!(wait, (i < 5).then_some(100));
+        }
+        assert_eq!(rx.again(9000), (None, None));
+        assert!(rx.is_active());
+    }
+
+    /// As the LucidSound LS35X does (xone).
+    #[test]
+    fn second_announce_at_once_asks_for_nothing() {
+        fn asked(c: &mut TestClient, frame: &[u8]) -> usize {
+            let mut wire = Wire::default();
+            let _ = c.receive(frame, &mut wire, &mut |_| {});
+            wire.sent.len()
+        }
+        let mut c = client();
+        let mut wire = Wire::default();
+        let frame = with(&ANNOUNCE, &[0x11; 28]);
+        assert_eq!(asked(&mut c, &frame), 1);
+        assert_eq!(asked(&mut c, &frame), 0);
+        assert_eq!(c.chunk_step(1000, &mut wire), Some(100));
+        assert_eq!(c.chunk_step(1099, &mut wire), Some(1));
+        assert_eq!(asked(&mut c, &frame), 0);
+        // The request may have been lost.
+        assert_eq!(c.chunk_step(1100, &mut wire), None);
+        assert_eq!(asked(&mut c, &frame), 1);
+        // The same once it identified itself: not started over.
+        c.host.stage = Stage::PowerAndLedSent;
+        assert_eq!(asked(&mut c, &frame), 0);
+        assert_eq!(c.stage(), Stage::PowerAndLedSent);
+        c.later();
+        assert_eq!(asked(&mut c, &frame), 1);
+        assert_eq!(c.stage(), Stage::IdentifyRequested);
+        // A request that was not sent does not count.
+        c.later();
+        let mut broken = Wire {
+            fail: Some(command::IDENTIFY),
+            ..Wire::default()
+        };
+        assert!(c.receive(&frame, &mut broken, &mut |_| {}).is_err());
+        assert_eq!(asked(&mut c, &frame), 1);
+        // An accessory: the same one, not another one in its place.
+        assert_eq!(asked(&mut c, &accessory_announce(2, 7)), 1);
+        assert_eq!(asked(&mut c, &accessory_announce(2, 7)), 0);
+        assert_eq!(asked(&mut c, &accessory_announce(2, 8)), 1);
     }
 
     /// The captured Windows sequence up to the first AUTH message, with
@@ -3603,6 +3848,9 @@ mod tests {
     /// What the driver hears of accessories and the frames sent.
     fn plug(c: &mut TestClient, frame: &[u8]) -> (Vec<Plug>, Vec<Vec<u8>>) {
         let mut wire = Wire::default();
+        if frame[0] == command::ANNOUNCE {
+            c.later();
+        }
         c.receive(frame, &mut wire, &mut |_| {}).unwrap();
         (wire.plugged, wire.sent)
     }
@@ -3779,6 +4027,7 @@ mod tests {
         let mut notes = Vec::new();
         for memory in [false, true] {
             MEMORY.set(memory);
+            c.later();
             for frame in [
                 &accessory_announce(1, 7)[..],
                 &[0x04, 0xf1, 0x05, 2, 2, 0xaa, 0xbb],
@@ -3801,6 +4050,9 @@ mod tests {
             start: Some(start),
             ..Wire::default()
         };
+        if frame[0] == command::ANNOUNCE {
+            c.later();
+        }
         c.receive(frame, &mut wire, &mut |_| {}).unwrap();
         wire.sent.retain(|f| f[0] == command::POWER);
         (wire.chatpad, wire.sent)

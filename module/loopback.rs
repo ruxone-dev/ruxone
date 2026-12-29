@@ -1611,6 +1611,45 @@ mod tests {
         notes
     }
 
+    /// One of our acknowledgements is lost: the same exchange still ends.
+    #[test]
+    fn a_lost_acknowledgement_is_repeated() {
+        let mut lost = 0;
+        loop {
+            let mut host = client();
+            let mut wire = Wire::default();
+            let mut lb = Loopback::new(TestCrypto::new(77)).unwrap();
+            let mut to_host: VecDeque<Vec<u8>> = VecDeque::new();
+            lb.announce(&mut |f| to_host.push_back(f.to_vec()));
+            let (mut acks, mut now, mut started) = (0, 0, 0);
+            while host.stage() != Stage::Authenticated {
+                match to_host.pop_front() {
+                    Some(frame) => {
+                        let count =
+                            &mut |n| started += u32::from(matches!(n, Note::AuthStarted(_)));
+                        let _ = host.receive(&frame, &mut wire, count);
+                    }
+                    None => now += 50,
+                }
+                assert!(now < 1000, "stands still without {lost}");
+                host.chunk_step(now, &mut wire);
+                for f in core::mem::take(&mut wire.sent) {
+                    acks += usize::from(f[0] == gip::command::ACKNOWLEDGE);
+                    if f[0] == gip::command::ACKNOWLEDGE && acks == lost + 1 {
+                        continue;
+                    }
+                    lb.receive(&f, &mut |r| to_host.push_back(r.to_vec()));
+                }
+            }
+            assert_eq!(started, 1);
+            if acks <= lost {
+                break;
+            }
+            lost += 1;
+        }
+        assert!(lost > 3);
+    }
+
     #[test]
     fn serial_number_once_the_link_is_protected() {
         let mut host = client();
@@ -1889,6 +1928,8 @@ mod tests {
                 let notes = &mut self.notes;
                 self.host
                     .headset_step(self.room, self.now, &mut self.wire, &mut |n| notes.push(n));
+                self.settle();
+                self.host.chunk_step(self.now, &mut self.wire);
                 self.settle();
                 let notes = &mut self.notes;
                 self.host
