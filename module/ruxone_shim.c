@@ -40,6 +40,8 @@ MODULE_VERSION("0.1.0");
 #define RUXONE_QUEUE_LEN 128
 /* Data frames leave the rest of the queue to the other events. */
 #define RUXONE_QUEUE_DATA_MAX 112
+/* Requests to pair or associate, which anybody can send, leave a smaller one. */
+#define RUXONE_QUEUE_JOIN_MAX 120
 /* Frames with nothing but samples, whose record only counts them. */
 #define RUXONE_QUEUE_SOUND_MAX 16
 /* Slots of the receiver (event.rs MAX_CLIENTS). */
@@ -521,9 +523,9 @@ static void ruxone_shim_park(struct ruxone_in *in, struct urb *urb,
 		return;
 	/* An immediate request overrides a pending slow one, not vice versa. */
 	if (!delay_ms)
-		mod_delayed_work(system_wq, &in->recover, 0);
+		mod_delayed_work(system_percpu_wq, &in->recover, 0);
 	else
-		queue_delayed_work(system_wq, &in->recover,
+		queue_delayed_work(system_percpu_wq, &in->recover,
 				   msecs_to_jiffies(delay_ms));
 }
 
@@ -818,7 +820,7 @@ void ruxone_shim_inject_in_error(struct ruxone_shim *shim, int err)
 		WRITE_ONCE(in->inject, 0);
 		WRITE_ONCE(in->hold, false);
 		if (!READ_ONCE(shim->stopping))
-			queue_delayed_work(system_wq, &in->recover, 0);
+			queue_delayed_work(system_percpu_wq, &in->recover, 0);
 	}
 }
 
@@ -826,8 +828,9 @@ void ruxone_shim_inject_in_error(struct ruxone_shim *shim, int err)
  * Queue one event record (RUXONE_EVENT_LEN bytes) and @body_len bytes of
  * body (a data frame's, at most RUXONE_BODY_MAX) for the event work. May
  * be called from completion context. False if the queue is full (for a data
- * frame: RUXONE_QUEUE_DATA_MAX, so that input never pushes out an event that
- * nobody repeats, such as a lost client), the body too long or the shim is
+ * frame: RUXONE_QUEUE_DATA_MAX, for a request to pair or associate:
+ * RUXONE_QUEUE_JOIN_MAX, so that neither pushes out an event that nobody
+ * repeats, such as a lost client), the body too long or the shim is
  * stopping. A data frame without a body was nothing but samples, which are
  * delivered already: it only counts the frame, and is no loss.
  */
@@ -836,7 +839,10 @@ bool ruxone_shim_push(struct ruxone_shim *shim, const u8 *rec,
 {
 	struct ruxone_record *slot;
 	bool data = rec[0] == RUXONE_EVENT_DATA;
-	unsigned int room = !data ? RUXONE_QUEUE_LEN :
+	bool join = rec[0] == RUXONE_EVENT_ASSOCIATION ||
+		    rec[0] == RUXONE_EVENT_PAIR_REQUEST;
+	unsigned int room = join ? RUXONE_QUEUE_JOIN_MAX :
+			    !data ? RUXONE_QUEUE_LEN :
 			    body_len ? RUXONE_QUEUE_DATA_MAX :
 				       RUXONE_QUEUE_SOUND_MAX;
 	unsigned long flags;

@@ -18,9 +18,11 @@ use crate::radio::{self, Buf, Mt, Radio, RadioError, R};
 
 /// xone's pairing window.
 pub(crate) const PAIRING_MS: u64 = 60_000;
-/// Delay before a failed client removal, or a failed closing of the pairing
-/// window, is tried again.
+/// Delay before a failed client removal, encryption or closing of the pairing
+/// window is tried again.
 const RETRY_MS: u64 = 1000;
+/// Tries to encrypt a client's link, [`RETRY_MS`] apart.
+const ENCRYPT_TRIES: u8 = 5;
 /// A client that has sent no GIP message this long after it associated is
 /// removed (xone `XONE_DONGLE_HANDSHAKE_TIMEOUT`).
 pub(crate) const SILENT_MS: u64 = 30_000;
@@ -388,6 +390,12 @@ pub(crate) struct Session {
     key_failed: u16,
     /// Bit `wcid - 1`: that client asked for encryption meanwhile.
     asked: u16,
+    /// Bit `wcid - 1`: encrypting that client's link failed and is tried
+    /// again at [`Session::encrypt_at`], as it may not ask again.
+    encrypt_again: u16,
+    encrypt_at: u64,
+    /// Failed tries per slot, at most [`ENCRYPT_TRIES`].
+    encrypt_failures: [u8; MAX_CLIENTS as usize],
     /// Test only: slots whose client is simulated and gets nothing on air
     /// (bit `wcid - 1`).
     off_air: u16,
@@ -414,6 +422,9 @@ impl Session {
             keyed: 0,
             key_failed: 0,
             asked: 0,
+            encrypt_again: 0,
+            encrypt_at: 0,
+            encrypt_failures: [0; MAX_CLIENTS as usize],
             off_air: 0,
             stats: Stats::default(),
         }
@@ -518,6 +529,37 @@ impl Session {
         let asked = self.asked & bit != 0;
         self.asked &= !bit;
         asked
+    }
+
+    /// After an attempt to encrypt the link of the client in slot `wcid`.
+    fn encrypt_later(&mut self, wcid: u8, failed: bool, now: u64) {
+        let bit = 1 << (wcid - 1);
+        self.encrypt_again &= !bit;
+        let Some(failures) = self.encrypt_failures.get_mut(usize::from(wcid - 1)) else {
+            return;
+        };
+        *failures = if failed { *failures + 1 } else { 0 };
+        if failed && *failures < ENCRYPT_TRIES {
+            self.encrypt_again |= bit;
+            self.encrypt_at = now.saturating_add(RETRY_MS);
+        } else {
+            *failures = 0;
+        }
+    }
+
+    /// The first client whose link could not be encrypted and that is tried
+    /// again now, as if it asked, or the milliseconds until then. Not one of
+    /// `off`, which were told to switch off (bit `wcid - 1`).
+    pub(crate) fn encrypt_due(&self, off: u16, now: u64) -> Result<u8, Option<u64>> {
+        let due = self.encrypt_again & !self.pending_removal & !off;
+        if due == 0 {
+            return Err(None);
+        }
+        match self.encrypt_at.saturating_sub(now) {
+            // At most MAX_CLIENTS.
+            0 => Ok(due.trailing_zeros() as u8 + 1),
+            left => Err(Some(left)),
+        }
     }
 
     /// Frames to slot `wcid` are encrypted.
@@ -773,6 +815,8 @@ impl Session {
         self.keyed &= !(1 << slot);
         self.key_failed &= !(1 << slot);
         self.asked &= !(1 << slot);
+        self.encrypt_again &= !(1 << slot);
+        self.encrypt_failures[slot] = 0;
         self.off_air &= !(1 << slot);
         self.paired &= !(1 << slot);
         if self.given_up & (1 << slot) != 0 {
@@ -847,7 +891,9 @@ impl Session {
                         &[0, 0],
                     );
                     if !self.is_off_air(wcid) {
-                        post(mt, p.as_slice())?;
+                        let sent = post(mt, p.as_slice());
+                        self.encrypt_later(wcid, sent.is_err(), now);
+                        sent?;
                     }
                     self.protected |= 1 << (wcid - 1);
                     Outcome::EncryptionEnabled(wcid)
@@ -865,6 +911,8 @@ impl Session {
         // response, or restarted. Start over.
         let repeat_of = match self.find(&address) {
             Some(wcid) => {
+                // The receiver may still report the loss of the old link.
+                self.give_up(wcid);
                 self.forget(mt, wcid, now)?;
                 Some(wcid)
             }
@@ -903,6 +951,8 @@ impl Session {
         self.keyed &= !(1 << slot);
         self.key_failed &= !(1 << slot);
         self.asked &= !(1 << slot);
+        self.encrypt_again &= !(1 << slot);
+        self.encrypt_failures[slot] = 0;
         self.off_air &= !(1 << slot);
         self.paired &= !(1 << slot);
         // The answer is kept: the controller may have missed this response
@@ -1185,7 +1235,8 @@ mod tests {
         // A repeated association counts too, for 10 s.
         for at in [2200, 2000 + PAIRED_MS - 1] {
             s.handle(&mut io, Event::Association(PAD_A), at).unwrap();
-            assert!(s.is_paired(1) && !s.is_paired(2));
+            let pad = s.find(&PAD_A).unwrap();
+            assert!(s.is_paired(pad) && !s.is_paired(2));
         }
         s.handle(&mut io, Event::Disassociation(1), 5000).unwrap();
         assert!(!s.is_paired(1));
@@ -1226,6 +1277,46 @@ mod tests {
         assert_eq!(s.stats.associations, 2);
     }
 
+    /// The controller may not ask again.
+    #[test]
+    fn failed_encryption_is_repeated() {
+        let mut s = session();
+        let mut io = Rec::default();
+        let ask = Event::EncryptionRequest(1);
+        s.handle(&mut io, Event::Association(PAD_A), 0).unwrap();
+        s.install_key(&mut io, 1, &[7; KEY_LENGTH]).unwrap();
+        assert_eq!(s.encrypt_due(0, 0), Err(None));
+        io.fail_packets = true;
+        for i in 1..=u64::from(ENCRYPT_TRIES) {
+            let now = i * RETRY_MS;
+            assert!(s.handle(&mut io, ask, now).is_err());
+            assert!(!s.is_protected(1));
+            if i == u64::from(ENCRYPT_TRIES) {
+                break;
+            }
+            assert_eq!(s.encrypt_due(0, now + 1), Err(Some(RETRY_MS - 1)));
+            assert_eq!(s.encrypt_due(0, now + RETRY_MS), Ok(1));
+            // One that was told to switch off.
+            assert_eq!(s.encrypt_due(1, now + RETRY_MS), Err(None));
+        }
+        // Given up until it asks again.
+        assert_eq!(s.encrypt_due(0, 60_000), Err(None));
+        assert!(s.handle(&mut io, ask, 60_000).is_err());
+        assert_eq!(s.encrypt_due(0, 61_000), Ok(1));
+        io.fail_packets = false;
+        assert_eq!(
+            s.handle(&mut io, ask, 61_000),
+            Ok(Outcome::EncryptionEnabled(1))
+        );
+        assert_eq!(s.encrypt_due(0, 62_000), Err(None));
+        // It does not outlive the client.
+        io.fail_packets = true;
+        assert!(s.handle(&mut io, ask, 63_000).is_err());
+        io.fail_packets = false;
+        s.handle(&mut io, Event::ClientLost(1), 63_000).unwrap();
+        assert_eq!(s.encrypt_due(0, 70_000), Err(None));
+    }
+
     #[test]
     fn repeated_request_removes_then_associates_again() {
         let mut s = session();
@@ -1235,7 +1326,7 @@ mod tests {
         assert_eq!(
             s.handle(&mut io, Event::Association(PAD_A), 300),
             Ok(Outcome::Associated {
-                wcid: 1,
+                wcid: 2,
                 last: 0x81,
                 repeat_of: Some(1)
             })
@@ -1248,8 +1339,8 @@ mod tests {
                 "burst 0xa008",
                 "burst 0xa804",
                 "burst 0x8020",
-                "burst 0x1808",
-                "ms 1 0",
+                "burst 0x1810",
+                "ms 1 1",
                 "packet 0x10",
                 "led 1"
             ]
@@ -1262,6 +1353,20 @@ mod tests {
             ),
             (1, 1, 1)
         );
+    }
+
+    /// A late report of the old link's loss does not remove the new one.
+    #[test]
+    fn repeated_request_leaves_its_slot() {
+        let mut s = session();
+        let mut io = Rec::default();
+        s.handle(&mut io, Event::Association(PAD_A), 0).unwrap();
+        s.handle(&mut io, Event::Association(PAD_A), 300).unwrap();
+        assert_eq!(
+            s.handle(&mut io, Event::ClientLost(1), 350),
+            Ok(Outcome::UnknownLoss(1))
+        );
+        assert_eq!(s.client(2), Some(PAD_A));
     }
 
     #[test]

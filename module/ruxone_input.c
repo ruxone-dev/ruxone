@@ -133,8 +133,8 @@ int ruxone_input_new(struct ruxone_shim *shim,
 	if (err)
 		goto err_free_dev;
 
-	dev_info(&intf->dev, "client %u: input device %s registered\n", client,
-		 dev_name(&dev->dev));
+	dev_info_ratelimited(&intf->dev, "client %u: input device %s registered\n", client,
+			     dev_name(&dev->dev));
 	*out = input;
 	return 0;
 

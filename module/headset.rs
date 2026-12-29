@@ -38,6 +38,8 @@ const POWER_SLEEP: u8 = 0x01;
 /// xone `GIP_HS_MAX_RETRIES` and `GIP_HS_START_DELAY`.
 const START_TRIES: u8 = 7;
 const START_MS: u64 = 500;
+/// How long it waits for an encrypted link, from the first POWER on.
+const KEY_MS: u64 = 30_000;
 const FORMATS_REFUSED: u8 = 4;
 /// A suggestion without an answer is repeated (xone waits for good).
 const FORMAT_MS: u64 = 1000;
@@ -387,6 +389,8 @@ pub(crate) struct Headset {
     next: Option<u64>,
     /// First step in [`State::Starting`].
     began: u64,
+    /// It failed for want of an encrypted link.
+    keyless: bool,
     /// It sent samples.
     heard: bool,
     /// Its last volume report.
@@ -429,6 +433,7 @@ impl Headset {
             refused: 0,
             next: None,
             began: 0,
+            keyless: false,
             heard: false,
             volume: None,
             preset: false,
@@ -465,7 +470,18 @@ impl Headset {
     }
 
     /// It listed no format that is known here.
-    pub(crate) fn formatless(&self) -> bool {
+    /// Why it stays without sound.
+    pub(crate) fn failure(&self) -> &'static str {
+        if self.keyless {
+            "its link was not encrypted"
+        } else if self.formatless() {
+            "it lists no audio format"
+        } else {
+            "no common audio format"
+        }
+    }
+
+    fn formatless(&self) -> bool {
         self.list[0].is_none()
     }
 
@@ -722,7 +738,13 @@ impl Headset {
                     return Action::Send(Message::new(command::POWER, &[POWER_ON]));
                 }
                 if !allowed.sound {
-                    return Action::Wait(None);
+                    // Another headset may be waiting for its place.
+                    let due = self.began + KEY_MS;
+                    if now >= due {
+                        self.keyless = true;
+                        return self.fail();
+                    }
+                    return Action::Wait(Some(due - now));
                 }
                 self.state = State::Running;
                 self.microphone = allowed.microphone;
@@ -873,7 +895,7 @@ mod tests {
             sound: false,
             ..ALL
         };
-        assert_eq!(step_if(&mut h, silent, 540), "wait 0");
+        assert_eq!(step_if(&mut h, silent, 540), "wait 29500");
         assert_eq!(h.take_changed(), None);
         assert_eq!(step(&mut h, 600), "on");
         assert_eq!(h.formats(), Formats::new(0x09, 0x10));
@@ -885,6 +907,30 @@ mod tests {
         assert_eq!((h.busy(), h.volume()), (None, None));
         assert_eq!(step(&mut h, 700), "05:01");
         assert_eq!(step(&mut h, 700), "08:020910");
+    }
+
+    /// One without an encrypted link gives its place to another in the end.
+    #[test]
+    fn never_allowed() {
+        let silent = Allowed {
+            sound: false,
+            ..ALL
+        };
+        let mut h = new(1, &[0x09, 0x10]);
+        assert_eq!(step(&mut h, 10), "05:01");
+        assert_eq!(step(&mut h, 10), "08:020910");
+        h.control(&[2, 0x09, 0x10]);
+        assert_eq!(step(&mut h, 40), "05:00");
+        h.control(&[3, 0x84, 0xe4, 0xb2, 0xe4, 0x80, 0, 0]);
+        assert_eq!(step_if(&mut h, silent, 30_039), "wait 1");
+        assert_eq!(h.busy(), Some(2));
+        assert_eq!(step_if(&mut h, silent, 30_040), "give up");
+        assert_eq!(h.busy(), None);
+        assert_eq!(h.failure(), "its link was not encrypted");
+        // It announces itself again.
+        h.restart();
+        assert_eq!(step(&mut h, 40_000), "05:01");
+        assert_eq!(h.failure(), "no common audio format");
     }
 
     /// One that says nothing once powered on gets xone's volume in the end.
