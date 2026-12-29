@@ -39,6 +39,9 @@ enum ruxone_rx_status {
 
 /* First byte of a data frame's event record (see event.rs to_record()). */
 #define RUXONE_EVENT_DATA 7
+/* The same of the requests to associate and to pair. */
+#define RUXONE_EVENT_ASSOCIATION 3
+#define RUXONE_EVENT_PAIR_REQUEST 5
 
 /* Size of one event record (see ruxone_shim_push()). */
 #define RUXONE_EVENT_LEN 14

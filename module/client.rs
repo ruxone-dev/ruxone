@@ -911,6 +911,8 @@ impl Session {
         // response, or restarted. Start over.
         let repeat_of = match self.find(&address) {
             Some(wcid) => {
+                // The receiver may still report the loss of the old link.
+                self.give_up(wcid);
                 self.forget(mt, wcid, now)?;
                 Some(wcid)
             }
@@ -1233,7 +1235,8 @@ mod tests {
         // A repeated association counts too, for 10 s.
         for at in [2200, 2000 + PAIRED_MS - 1] {
             s.handle(&mut io, Event::Association(PAD_A), at).unwrap();
-            assert!(s.is_paired(1) && !s.is_paired(2));
+            let pad = s.find(&PAD_A).unwrap();
+            assert!(s.is_paired(pad) && !s.is_paired(2));
         }
         s.handle(&mut io, Event::Disassociation(1), 5000).unwrap();
         assert!(!s.is_paired(1));
@@ -1323,7 +1326,7 @@ mod tests {
         assert_eq!(
             s.handle(&mut io, Event::Association(PAD_A), 300),
             Ok(Outcome::Associated {
-                wcid: 1,
+                wcid: 2,
                 last: 0x81,
                 repeat_of: Some(1)
             })
@@ -1336,8 +1339,8 @@ mod tests {
                 "burst 0xa008",
                 "burst 0xa804",
                 "burst 0x8020",
-                "burst 0x1808",
-                "ms 1 0",
+                "burst 0x1810",
+                "ms 1 1",
                 "packet 0x10",
                 "led 1"
             ]
@@ -1350,6 +1353,20 @@ mod tests {
             ),
             (1, 1, 1)
         );
+    }
+
+    /// A late report of the old link's loss does not remove the new one.
+    #[test]
+    fn repeated_request_leaves_its_slot() {
+        let mut s = session();
+        let mut io = Rec::default();
+        s.handle(&mut io, Event::Association(PAD_A), 0).unwrap();
+        s.handle(&mut io, Event::Association(PAD_A), 300).unwrap();
+        assert_eq!(
+            s.handle(&mut io, Event::ClientLost(1), 350),
+            Ok(Outcome::UnknownLoss(1))
+        );
+        assert_eq!(s.client(2), Some(PAD_A));
     }
 
     #[test]

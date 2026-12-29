@@ -4906,12 +4906,13 @@ impl Receiver {
                 Event::PairingButton,
                 Event::Association(test),
                 Event::Association(test),
-                Event::Disassociation(1),
+                // The repeated one gets another slot.
+                Event::Disassociation(2),
             ] {
                 shim.push(e);
             }
         }
-        // After the `test_events` ones, which expect client 1.
+        // After the `test_events` ones, which expect clients 1 and 2.
         let tests = shared
             .session
             .with(|s| {
