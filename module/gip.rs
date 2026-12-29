@@ -1652,7 +1652,7 @@ impl<B: Buffer, C: Crypto> Client<B, C> {
             Stage::Unauthenticated => host.auth.is_some() || host.finish.is_some(),
             _ => false,
         };
-        if !waits || !(host.gamepad || host.is_headset()) || !host.auth_allowed {
+        if !waits || !host.auth_allowed {
             host.auth_seen = None;
             return None;
         }
@@ -3542,6 +3542,25 @@ mod tests {
         step(&mut c, &with(&ANNOUNCE, &[0x11; 28]));
         step(&mut c, &[0x04, 0x20, 0x02, 2, 0xaa, 0xbb]);
         assert_eq!(c.auth_step(0, &mut wire, &mut |_| {}), None);
+    }
+
+    /// The same for an arcade stick, wheel or guitar, which is given up then.
+    #[test]
+    fn a_silent_stick_is_tried_again_after_a_while() {
+        let mut c = identified();
+        c.host.gamepad = false;
+        c.host.named_gamepad = false;
+        let mut wire = Wire::default();
+        let mut notes = Vec::new();
+        let mut now = 1000;
+        while let Some(next) = c.auth_step(now, &mut wire, &mut |n| notes.push(n)) {
+            now += next;
+            assert!(now < 20_000);
+        }
+        let started = |n: &&Note| matches!(n, Note::AuthStarted(_));
+        assert_eq!(notes.iter().filter(started).count(), 3);
+        assert_eq!(notes.last(), Some(&Note::AuthGivenUp));
+        assert_eq!((c.stage(), wire.ready), (Stage::AuthFailed, 0));
     }
 
     /// Neither anything but a gamepad nor one whose link was protected.
