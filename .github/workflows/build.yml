@@ -24,6 +24,9 @@ jobs:
     name: ${{ matrix.image }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Stays empty when none of them could build it.
+    outputs:
+      built: ${{ steps.build.outputs.built }}
     strategy:
       fail-fast: false
       matrix:
@@ -44,10 +47,24 @@ jobs:
         with:
           persist-credentials: false
       - name: Build
+        id: build
         env:
           IMAGE: docker.io/${{ matrix.image }}
           MODE: ${{ matrix.mode }}
         run: |
           docker run --rm -v "$PWD:/src:ro" \
             -v "$GITHUB_STEP_SUMMARY:/summary" -e GITHUB_STEP_SUMMARY=/summary \
+            -v "$GITHUB_OUTPUT:/output" -e GITHUB_OUTPUT=/output \
             "$IMAGE" /src/scripts/ci-build.sh "$MODE"
+
+  # A missing rustc is only reported above. If all distributions lack theirs,
+  # nobody has built this commit, so it must not be released.
+  built:
+    needs: module
+    runs-on: ubuntu-latest
+    steps:
+      - name: Some distribution could build the module
+        env:
+          BUILT: ${{ needs.module.outputs.built }}
+        run: |
+          [[ $BUILT == yes ]] || { echo "::error::No distribution could build the module: see the summary"; exit 1; }

@@ -121,6 +121,8 @@ for tree in "${trees[@]}"; do
     fi
     fit=1
     report "$PRETTY_NAME, kernel $release: built without warnings"
+    # For build.yml: some system could build it.
+    [[ -z ${GITHUB_OUTPUT:-} ]] || echo built=yes >>"$GITHUB_OUTPUT"
 done
 if ((fit == 0)) && [[ $mode == required ]]; then
     echo "FAIL: the module must build on this distribution" >&2; exit 1
