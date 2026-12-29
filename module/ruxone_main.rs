@@ -870,6 +870,17 @@ impl Pad {
         }
     }
 
+    /// Let go of every control: its reports are ignored from now on.
+    fn release(&mut self) {
+        let input = self.input.as_ptr();
+        self.gamepad.release(|kind, code| {
+            // SAFETY: `input` is registered until `self` is dropped.
+            unsafe { ruxone_input_event(input, kind, code, 0) }
+        });
+        // SAFETY: as above.
+        unsafe { ruxone_input_sync(input) };
+    }
+
     /// Take new magnitudes from the FF helper.
     fn take_rumble(&mut self) {
         let (mut strong, mut weak) = (0u16, 0u16);
@@ -940,11 +951,15 @@ const SOUND_RETRY_MS: u64 = 2000;
 
 impl Driver {
     /// Tell the controller to switch off from now on (one already told keeps
-    /// its time). Its frames are ignored then, so no key of its Chatpad may
-    /// stay down and there is no sound any more. The controls of the
-    /// controller itself keep their last state until it left.
+    /// its time). Its frames are ignored then, so no button and no key of its
+    /// Chatpad may stay down, and there is no sound any more.
     fn switch_off(&mut self) {
-        self.off.get_or_insert(PowerOff::new(now_ms()));
+        if self.off.is_none() {
+            self.off = Some(PowerOff::new(now_ms()));
+            if let Some(pad) = self.pad.as_mut() {
+                pad.release();
+            }
+        }
         if let Some(chatpad) = self.chatpad.as_mut() {
             chatpad.keyboard = None;
         }

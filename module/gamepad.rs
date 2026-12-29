@@ -515,6 +515,19 @@ impl Gamepad {
         }
     }
 
+    /// Every control as (kind, code): 0 lets go of it. The profile of an Elite
+    /// is none.
+    pub(crate) fn release(&self, mut put: impl FnMut(u16, u16)) {
+        let mut has = Capabilities::new();
+        self.driver().setup_input(&mut has);
+        for &key in has.keys() {
+            put(EV_KEY, key);
+        }
+        for axis in has.axes().iter().filter(|a| a.code != ABS_PROFILE) {
+            put(EV_ABS, axis.code);
+        }
+    }
+
     /// It has a gamepad's motors and Guide light.
     pub(crate) const fn is_gamepad(&self) -> bool {
         self.other.is_none()
