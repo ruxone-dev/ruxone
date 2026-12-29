@@ -1536,6 +1536,12 @@ impl<B: Buffer, C: Crypto> Client<B, C> {
         self.host.headset.0.as_ref().and_then(Headset::busy)
     }
 
+    /// It, once it runs.
+    pub(crate) fn running_headset(&self) -> Option<&Headset> {
+        let headset = self.host.headset.0.as_ref();
+        headset.filter(|h| h.state() == headset::State::Running)
+    }
+
     pub(crate) fn has_headset(&self) -> bool {
         self.host.headset.0.is_some()
     }

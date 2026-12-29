@@ -925,12 +925,18 @@ struct Driver {
     types: bool,
     /// Of a headset, while it runs.
     sound: Option<Sound>,
+    /// Failed tries to make its card, and when the next one is due.
+    sound_failures: u8,
+    sound_again: u64,
     controller: Option<Controller>,
 }
 
 /// Plugs and unplugs of accessories logged per client: a loose plug must not
 /// fill the log.
 const PLUGS_LOGGED: u32 = 16;
+/// Tries to make a headset's sound card, and the time between them.
+const SOUND_TRIES: u8 = 5;
+const SOUND_RETRY_MS: u64 = 2000;
 
 impl Driver {
     /// Tell the controller to switch off from now on (one already told keeps
@@ -980,6 +986,8 @@ impl Driver {
             keyboards: chatpad::Registrations::NONE,
             types: false,
             sound: None,
+            sound_failures: 0,
+            sound_again: 0,
             controller: None,
         }
     }
@@ -1683,6 +1691,51 @@ impl Transport for ReceiverLink<'_, '_> {
     }
 }
 
+impl ReceiverLink<'_, '_> {
+    fn make_sound(&mut self, headset: &Headset) {
+        self.driver.sound = None;
+        let sound = match self.driver.controller.as_ref() {
+            Some(parent) => Sound::new(
+                self.port,
+                self.session,
+                parent,
+                self.wcid,
+                headset,
+                self.test.is_some(),
+            ),
+            None => Err(ENODEV),
+        };
+        match sound {
+            Ok(sound) => self.driver.sound = Some(sound),
+            Err(e) => {
+                self.driver.sound_failures += 1;
+                self.driver.sound_again = now_ms() + SOUND_RETRY_MS;
+                limited!(dev_err!(
+                    self.dev,
+                    "client {}: no sound card for the headset ({:?})\n",
+                    self.wcid,
+                    e
+                ))
+            }
+        }
+    }
+
+    /// Try again to make a running headset's sound card if that failed.
+    /// Returns when to look again.
+    fn sound_step(&mut self, headset: &Headset) -> Option<u64> {
+        let failed = |d: &Driver| d.sound.is_none() && (1..SOUND_TRIES).contains(&d.sound_failures);
+        if !failed(self.driver) {
+            return None;
+        }
+        let left = self.driver.sound_again.saturating_sub(now_ms());
+        if left > 0 {
+            return Some(left);
+        }
+        self.make_sound(headset);
+        failed(self.driver).then_some(SOUND_RETRY_MS)
+    }
+}
+
 impl Events for ReceiverLink<'_, '_> {
     fn identified(&mut self, id: DeviceId, identify: &[u8]) -> Option<Request> {
         let gamepad = Gamepad::identify(id, identify);
@@ -1850,27 +1903,8 @@ impl Events for ReceiverLink<'_, '_> {
     }
 
     fn headset_on(&mut self, headset: &Headset) {
-        self.driver.sound = None;
-        let sound = match self.driver.controller.as_ref() {
-            Some(parent) => Sound::new(
-                self.port,
-                self.session,
-                parent,
-                self.wcid,
-                headset,
-                self.test.is_some(),
-            ),
-            None => Err(ENODEV),
-        };
-        match sound {
-            Ok(sound) => self.driver.sound = Some(sound),
-            Err(e) => dev_err!(
-                self.dev,
-                "client {}: no sound card for the headset ({:?})\n",
-                self.wcid,
-                e
-            ),
-        }
+        self.driver.sound_failures = 0;
+        self.make_sound(headset);
     }
 
     fn headset_off(&mut self) {
@@ -2370,6 +2404,7 @@ impl State {
             driver.keyboards = chatpad::Registrations::NONE;
             driver.types = false;
             driver.sound = None;
+            driver.sound_failures = 0;
             if driver.light.take().is_some() {
                 limited!(dev_info!(dev, "client {}: Guide light removed\n", wcid));
             }
@@ -2572,6 +2607,9 @@ impl State {
             };
             let note = &mut |note| log_note(dev, wcid, note);
             let mut next = client.headset_step(room, now_ms(), &mut link, note);
+            if let Some(headset) = client.running_headset() {
+                next = [next, link.sound_step(headset)].into_iter().flatten().min();
+            }
             if busy && client.headset_channels().is_none() {
                 // Another one may have waited for its place.
                 next = Some(1);
