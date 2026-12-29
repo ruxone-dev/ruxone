@@ -2241,8 +2241,12 @@ impl State {
             Outcome::Associated {
                 wcid, repeat_of, ..
             } => {
-                // SAFETY: the shim is live and this is its event work.
-                unsafe { ruxone_shim_heard(port.shim) };
+                // Without its crypto the receiver has another warning, which
+                // stays.
+                if self.auth_allowed {
+                    // SAFETY: the shim is live and this is its event work.
+                    unsafe { ruxone_shim_heard(port.shim) };
+                }
                 // Whoever was there before.
                 self.channel_gone(dev, repeat_of.unwrap_or(wcid));
                 self.channel_gone(dev, wcid);
@@ -4281,6 +4285,8 @@ fn beacon_count(port: &mut Port<'_>) -> Result<(u32, u32)> {
     Ok((value >> 16, value & 0xffff))
 }
 
+const NO_CRYPTO: &CStr = c"the kernel's cryptography failed its test, so no controller can be used";
+
 /// Seen once: a receiver answered everything and sent no beacon, so that no
 /// controller could find it, until it was unplugged.
 const NO_BEACONS: Failure = Failure::error(
@@ -4549,8 +4555,11 @@ impl Receiver {
             result = Self::bring_up(dev, shim, shared, &mut sha256);
         }
         let (state, detail, channel) = match &result {
-            Ok((channel, true)) => (Phase::Ready, core::ptr::null(), *channel),
-            Ok((channel, false)) => (Phase::Ready, NO_BEACONS.detail.as_ptr().cast(), *channel),
+            Ok((channel, warning)) => (
+                Phase::Ready,
+                warning.map_or(core::ptr::null(), |w| w.as_ptr().cast()),
+                *channel,
+            ),
             Err(f) => (f.state, f.detail.as_ptr().cast(), 0),
         };
         if result.is_err() {
@@ -4605,7 +4614,7 @@ impl Receiver {
     }
 
     /// Firmware, radio and session. `sha256` gets the firmware's digest.
-    /// Returns the channel and whether the radio is believed to send beacons.
+    /// Returns the channel and a warning for the user, if any.
     ///
     /// Not inlined: its frame holds the new state, almost a third of the
     /// kernel's stack, and is gone while the port is reset.
@@ -4615,7 +4624,7 @@ impl Receiver {
         shim: &Shim,
         shared: &Shared,
         sha256: &mut Option<[u8; auth::DIGEST_LEN]>,
-    ) -> core::result::Result<(u8, bool), Failure> {
+    ) -> core::result::Result<(u8, Option<&'static CStr>), Failure> {
         const NO_ANSWER: Failure = Failure::error(c"the receiver does not answer");
         const NO_FIRMWARE_START: Failure = Failure::error(c"the firmware did not start");
         const NO_RADIO: Failure = Failure::error(c"the radio did not start");
@@ -4946,7 +4955,13 @@ impl Receiver {
                 shim.in_flight(EP_IN_CMD)
             );
         }
-        Ok((channel, !counted || !matches!(checked, Ok(false))))
+        let beacons = !counted || !matches!(checked, Ok(false));
+        let warning = if !auth_allowed {
+            Some(NO_CRYPTO)
+        } else {
+            (!beacons).then_some(NO_BEACONS.detail)
+        };
+        Ok((channel, warning))
     }
 }
 
