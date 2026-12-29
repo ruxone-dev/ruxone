@@ -89,7 +89,7 @@ Then restart the computer. Plugging the receiver in again is not always enough: 
 - **If the installer says that the boot images could not be built again,** do not restart yet. If it names a full disk, free space in `/boot`, otherwise update the whole system. Then run the installer again; it says when all is well.
 - **Secure Boot:** the kernel accepts the module only after you enroll the certificate of DKMS. The installer says how. This is untested.
 
-**Packages:** each [release](https://github.com/ruxone-dev/ruxone/releases) has `ruxone-dkms` for Arch and one for Ubuntu 26.10 as files to download. They are not signed, and no distribution's repository has them yet, nor the AUR. The Arch package needs `xone-dongle-firmware` from the AUR. The packages of `ruxoned` and the apps are built for Ubuntu 26.04; those files were not tried on 26.10. The recipes and notes for other distributions are in [packaging](packaging/README.md).
+**Packages:** each [release](https://github.com/ruxone-dev/ruxone/releases) has `ruxone-dkms` for Arch and one for Ubuntu 26.10 as files to download. They are not signed, and no distribution's repository has them yet, nor the AUR. For Fedora, `ruxoned` and the apps are [in COPR](https://github.com/ruxone-dev/ruxone-us/blob/main/docs/install.md#fedora-from-copr), but this driver is not. The Arch package needs `xone-dongle-firmware` from the AUR. The packages of `ruxoned` and the apps are built for Ubuntu 26.04; those files were not tried on 26.10. The recipes and notes for other distributions are in [packaging](packaging/README.md).
 
 ## Using it
 
