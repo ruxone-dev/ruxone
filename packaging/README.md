@@ -48,7 +48,7 @@ Before publishing in the AUR: set `url` and the public source, refresh the check
 
 - **Building the module:** after the installation the package lets DKMS build the module for every installed kernel that fits, and gives the reason for each other one. This happens in `%posttrans`, because the kernel headers can be installed after the package. Fedora's `dkms` brings the headers, which can bring a newer kernel with them. For a new kernel DKMS builds the module by itself.
 - **Updates and removal:** `%preun` removes the version from DKMS while its source is still there, also in an update.
-- **Compiler:** the package requires Fedora's `rust`. Fedora updates its kernel and its compiler separately, so for a while the newest kernel may need a `rust` that is not installed yet. DKMS tries again at the next start of the computer, or at once with `sudo dkms autoinstall -k <kernel release>`.
+- **Compiler:** the package requires Fedora's `rust`. Fedora updates its kernel and its compiler separately, so for a while the newest kernel may need a `rust` that is not installed yet. DKMS tries again at the next start of the computer, or at once with `sudo dkms autoinstall -k <kernel release>`. The other way round, a `rust` newer than all installed kernels, a new version of this package cannot be built for any of them; its installation then warns that no kernel has the driver until the next kernel update.
 - **Firmware:** the package neither contains nor downloads it, and prints the command.
 - **xone:** packages of xone in COPR are called `akmod-xone` or `kmod-xone`. Both provide `xone-kmod`, which this package conflicts with.
 - **Secure Boot:** the package prints the command that enrolls the certificate of DKMS. This was not tried.

@@ -95,6 +95,10 @@ if mokutil --sb-state 2>/dev/null | grep -q 'SecureBoot enabled'; then
 fi
 if [ "$installed" = yes ]; then
   echo 'ruxone: restart the computer to use this version.'
+else
+  echo 'ruxone: WARNING: no installed kernel has the driver now, not in an older version'
+  echo '  either. After a restart the receiver does not work until it can be built.'
+  echo '  Fedora can update rust before the kernel; the next kernel update builds it.'
 fi
 
 %files
