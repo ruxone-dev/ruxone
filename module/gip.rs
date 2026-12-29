@@ -637,6 +637,11 @@ impl<B: core::ops::DerefMut<Target = [u8]>> ChunkReceiver<B> {
         }
     }
 
+    /// A chunk is missing; what comes is not kept until it is there.
+    fn is_behind(&self) -> bool {
+        self.asked
+    }
+
     /// A chunk is missing before this one. The client sends everything after
     /// the acknowledged part again (xone), so this one is not kept. Those that
     /// were on their way already bring no further acknowledgement, or it would
@@ -1848,7 +1853,7 @@ impl<B: Buffer, C: Crypto> Client<B, C> {
                     Ok(())
                 }
                 Ok(ReceiveEvent::Pending) => {
-                    accessory.chunk_since_announce = true;
+                    accessory.chunk_since_announce |= !accessory.chunks.is_behind();
                     Ok(())
                 }
                 Err(e) => {
@@ -1905,8 +1910,11 @@ impl<B: Buffer, C: Crypto> Client<B, C> {
                 self.host.message(h, data, link, note)
             }
             Ok(ReceiveEvent::Pending) => {
-                self.chunk_since_announce = true;
-                self.host.chunk_progress(h);
+                // One that was not kept is no progress.
+                if !self.chunks.is_behind() {
+                    self.chunk_since_announce = true;
+                    self.host.chunk_progress(h);
+                }
                 Ok(())
             }
             Err(e) => {
@@ -3197,6 +3205,33 @@ mod tests {
             rx.accept(parse_packet(&wrong).unwrap().0),
             Ok(ReceiveEvent::Complete(&data[..]))
         );
+    }
+
+    /// Chunks after a lost one are not kept, so they neither hold up a new
+    /// identify request nor a new try of the authentication.
+    #[test]
+    fn chunks_after_a_lost_one_are_no_progress() {
+        // 122 and 366 of 488 bytes; 122 to 366 are missing.
+        let part = |command: u8, options: u8, offset: [u8; 2]| {
+            with(
+                &[command, options, 0x02, 0x7a, offset[0], offset[1]],
+                &[0x22; 122],
+            )
+        };
+        let mut c = client();
+        let announce = with(&ANNOUNCE, &[0x11; 28]);
+        step(&mut c, &announce);
+        step(&mut c, &part(0x04, 0xf0, [0xe8, 0x03]));
+        step(&mut c, &part(0x04, 0xb0, [0xee, 0x02]));
+        step(&mut c, &announce);
+        step(&mut c, &part(0x04, 0xb0, [0xee, 0x02]));
+        let (sent, _) = step(&mut c, &announce);
+        assert_eq!(sent.last().map(|f| f[0]), Some(command::IDENTIFY));
+        step(&mut c, &part(0x06, 0xf0, [0xe8, 0x03]));
+        step(&mut c, &part(0x06, 0xb0, [0xee, 0x02]));
+        let progress = c.host.auth_progress;
+        step(&mut c, &part(0x06, 0xb0, [0xee, 0x02]));
+        assert_eq!(c.host.auth_progress, progress);
     }
 
     /// Five times at most, counted anew after each chunk.
