@@ -130,8 +130,8 @@ int ruxone_battery_new(struct ruxone_shim *shim,
 		return err;
 	}
 
-	dev_info(&intf->dev, "client %u: battery %s registered\n", client,
-		 battery->name);
+	dev_info_ratelimited(&intf->dev, "client %u: battery %s registered\n", client,
+			     battery->name);
 	*out = battery;
 	return 0;
 }

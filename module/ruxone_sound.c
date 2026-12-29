@@ -721,10 +721,10 @@ int ruxone_sound_new(struct ruxone_shim *shim, const void *ctx,
 
 	rcu_assign_pointer(*slot, s);
 	*out = s;
-	dev_info(&s->intf->dev, "client %d: headset sound on: card %d, plays %u Hz x%u, records %u Hz x%u\n",
-		 setup->client, card->number, setup->play.rate,
-		 setup->play.channels, setup->record.rate,
-		 setup->record.channels);
+	dev_info_ratelimited(&s->intf->dev, "client %d: headset sound on: card %d, plays %u Hz x%u, records %u Hz x%u\n",
+			     setup->client, card->number, setup->play.rate,
+			     setup->play.channels, setup->record.rate,
+			     setup->record.channels);
 	return 0;
 
 err_card:
@@ -742,7 +742,7 @@ void ruxone_sound_free(struct ruxone_sound *s)
 		return;
 	rcu_assign_pointer(*ruxone_shim_sound(s->shim, s->setup.client), NULL);
 	ruxone_sound_halt(s);
-	dev_info(&s->intf->dev, "client %d: headset sound off (%u packets sent, %u dropped, %u failed, %u received)\n",
-		 s->setup.client, s->sent, s->dropped, s->failed, s->recorded);
+	dev_info_ratelimited(&s->intf->dev, "client %d: headset sound off (%u packets sent, %u dropped, %u failed, %u received)\n",
+			     s->setup.client, s->sent, s->dropped, s->failed, s->recorded);
 	snd_card_free_when_closed(s->card);
 }

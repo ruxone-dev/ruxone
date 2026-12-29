@@ -100,6 +100,43 @@ const REQ_READ: u8 = 0x07;
 const REQ_CFG_WRITE: u8 = 0x46;
 const REQ_CFG_READ: u8 = 0x47;
 
+/// Lets [`limited!`] write ten messages in 5 s, like the kernel's
+/// `dev_info_ratelimited()`.
+struct LogLimit {
+    since: Atomic<u64>,
+    count: Atomic<u32>,
+}
+
+impl LogLimit {
+    const fn new() -> Self {
+        Self {
+            since: Atomic::new(0),
+            count: Atomic::new(0),
+        }
+    }
+
+    /// Two at the same time can count wrong, which does no harm.
+    fn allow(&self) -> bool {
+        let now = now_ms();
+        if now.saturating_sub(self.since.load(Relaxed)) >= 5000 {
+            self.since.store(now, Relaxed);
+            self.count.store(0, Relaxed);
+        }
+        self.count.fetch_add(1, Relaxed) < 10
+    }
+}
+
+/// A log message that something on the radio can cause: anybody nearby could
+/// fill the log.
+macro_rules! limited {
+    ($log:expr) => {{
+        static LIMIT: LogLimit = LogLimit::new();
+        if LIMIT.allow() {
+            $log
+        }
+    }};
+}
+
 /// Time the warm path keeps both IN endpoints reading after stopping the MAC.
 const DRAIN_MS: i64 = 100;
 /// Tries of the first register read (a first control transfer can fail in a VM).
@@ -821,13 +858,13 @@ impl Pad {
             Err(e) => {
                 self.refused = self.refused.wrapping_add(1);
                 if self.refused == 1 {
-                    dev_warn!(
+                    limited!(dev_warn!(
                         dev,
                         "client {}: input message 0x{:02x} refused ({:?})\n",
                         wcid,
                         command,
                         e
-                    );
+                    ));
                 }
             }
         }
@@ -917,11 +954,11 @@ impl Driver {
     fn log_plug(&mut self, dev: &device::Device, wcid: u8) -> bool {
         self.plugs = self.plugs.saturating_add(1);
         if self.plugs == PLUGS_LOGGED + 1 {
-            dev_info!(
+            limited!(dev_info!(
                 dev,
                 "client {}: more accessory changes, not logged any more\n",
                 wcid
-            );
+            ));
         }
         self.plugs <= PLUGS_LOGGED
     }
@@ -1504,12 +1541,16 @@ impl Shared {
                         let next = match ticked {
                             Ok((closed, next)) => {
                                 if closed {
-                                    dev_info!(dev, "pairing window ended\n");
+                                    limited!(dev_info!(dev, "pairing window ended\n"));
                                 }
                                 next
                             }
                             Err(e) => {
-                                dev_warn!(dev, "closing the pairing window failed ({:?})\n", e);
+                                limited!(dev_warn!(
+                                    dev,
+                                    "closing the pairing window failed ({:?})\n",
+                                    e
+                                ));
                                 Some(1000)
                             }
                         };
@@ -1650,10 +1691,15 @@ impl Events for ReceiverLink<'_, '_> {
             Some(Gamepad {
                 other: Some(gamepad::Other::Instrument(i)),
                 ..
-            }) => dev_info!(self.dev, "client {}: {:?} instrument\n", self.wcid, i),
+            }) => limited!(dev_info!(
+                self.dev,
+                "client {}: {:?} instrument\n",
+                self.wcid,
+                i
+            )),
             Some(g) => {
                 let f = g.features();
-                dev_info!(
+                limited!(dev_info!(
                     self.dev,
                     "client {}: gamepad {:04x}:{:04x} version {:04x} (share {}, counters {}, paddles {:?}, adaptive {})\n",
                     self.wcid,
@@ -1664,9 +1710,9 @@ impl Events for ReceiverLink<'_, '_> {
                     u8::from(f.dli),
                     f.paddles,
                     u8::from(f.adaptive)
-                );
+                ));
             }
-            None if setup.is_some() => dev_info!(
+            None if setup.is_some() => limited!(dev_info!(
                 self.dev,
                 "client {}: {} {:04x}:{:04x} version {:04x}\n",
                 self.wcid,
@@ -1674,14 +1720,14 @@ impl Events for ReceiverLink<'_, '_> {
                 id.vendor,
                 id.product,
                 id.version
-            ),
-            None => dev_info!(
+            )),
+            None => limited!(dev_info!(
                 self.dev,
                 "client {}: {:04x}:{:04x} is no gamepad: no input device\n",
                 self.wcid,
                 id.vendor,
                 id.product
-            ),
+            )),
         }
         self.driver.plan = gamepad
             .map(|g| g.driver().name())
@@ -1710,7 +1756,7 @@ impl Events for ReceiverLink<'_, '_> {
         };
         let types = self.driver.may_type();
         if self.driver.log_plug(self.dev, self.wcid) {
-            dev_info!(
+            limited!(dev_info!(
                 self.dev,
                 "client {}: accessory {} attached: {} {:04x}:{:04x} version {:04x}{}\n",
                 self.wcid,
@@ -1728,7 +1774,7 @@ impl Events for ReceiverLink<'_, '_> {
                         ", not used: no keyboard described, or a second one",
                     _ => ", not used yet",
                 }
-            );
+            ));
         }
         used
     }
@@ -1755,12 +1801,12 @@ impl Events for ReceiverLink<'_, '_> {
                 Start::Now
             }
             Err(e) => {
-                dev_warn!(
+                limited!(dev_warn!(
                     self.dev,
                     "client {}: no keyboard for the Chatpad ({:?})\n",
                     self.wcid,
                     e
-                );
+                ));
                 Start::Later
             }
         }
@@ -1794,12 +1840,12 @@ impl Events for ReceiverLink<'_, '_> {
         if !self.driver.log_plug(self.dev, self.wcid) {
             return;
         }
-        dev_info!(
+        limited!(dev_info!(
             self.dev,
             "client {}: accessory {} detached\n",
             self.wcid,
             client
-        );
+        ));
     }
 
     fn headset_on(&mut self, headset: &Headset) {
@@ -1858,11 +1904,11 @@ impl Events for ReceiverLink<'_, '_> {
             self.controls(gamepad);
         }
         let Some(parent) = self.driver.controller.as_ref() else {
-            dev_warn!(
+            limited!(dev_warn!(
                 self.dev,
                 "client {}: no controller device, so no input device\n",
                 self.wcid
-            );
+            ));
             return;
         };
         match Supply::new(
@@ -1873,12 +1919,22 @@ impl Events for ReceiverLink<'_, '_> {
             plan.name,
         ) {
             Ok(s) => self.driver.supply = Some(s),
-            Err(e) => dev_warn!(self.dev, "client {}: no battery ({:?})\n", self.wcid, e),
+            Err(e) => limited!(dev_warn!(
+                self.dev,
+                "client {}: no battery ({:?})\n",
+                self.wcid,
+                e
+            )),
         }
         if plan.gamepad.is_some_and(|g| g.is_gamepad()) {
             match GuideLight::new(self.port.shim, parent, self.wcid) {
                 Ok(l) => self.driver.light = Some(l),
-                Err(e) => dev_warn!(self.dev, "client {}: no Guide light ({:?})\n", self.wcid, e),
+                Err(e) => limited!(dev_warn!(
+                    self.dev,
+                    "client {}: no Guide light ({:?})\n",
+                    self.wcid,
+                    e
+                )),
             }
         }
     }
@@ -1893,15 +1949,19 @@ impl Events for ReceiverLink<'_, '_> {
             // One that is there already stays until the new one is.
             Ok(p) => {
                 if self.driver.pad.replace(p).is_some() {
-                    dev_info!(self.dev, "client {}: input device replaced\n", self.wcid);
+                    limited!(dev_info!(
+                        self.dev,
+                        "client {}: input device replaced\n",
+                        self.wcid
+                    ));
                 }
             }
-            Err(e) => dev_warn!(
+            Err(e) => limited!(dev_warn!(
                 self.dev,
                 "client {}: no input device ({:?})\n",
                 self.wcid,
                 e
-            ),
+            )),
         }
     }
 
@@ -2075,11 +2135,11 @@ impl State {
                 Event::Association(_) | Event::PairRequest(_) | Event::PairingButton
             )
         {
-            dev_info!(
+            limited!(dev_info!(
                 dev,
                 "{} ignored: the system is going down\n",
                 event_name(event)
-            );
+            ));
             return;
         }
         let leaving = match event {
@@ -2106,7 +2166,12 @@ impl State {
         let outcome = match handled {
             Ok(outcome) => outcome,
             Err(e) => {
-                dev_warn!(dev, "{:?}: failed ({:?})\n", event_name(event), e);
+                limited!(dev_warn!(
+                    dev,
+                    "{:?}: failed ({:?})\n",
+                    event_name(event),
+                    e
+                ));
                 // A failed (repeated) association may leave a slot taken
                 // until its removal works: the old controller is gone.
                 let present = self.session.present_mask();
@@ -2137,7 +2202,12 @@ impl State {
                 self.log_frames(dev, wcid);
                 match Controller::new(port.shim, wcid, self.session.is_paired(wcid)) {
                     Ok(c) => self.drivers[usize::from(wcid - 1)].controller = Some(c),
-                    Err(e) => dev_warn!(dev, "client {}: no controller device ({:?})\n", wcid, e),
+                    Err(e) => limited!(dev_warn!(
+                        dev,
+                        "client {}: no controller device ({:?})\n",
+                        wcid,
+                        e
+                    )),
                 }
                 self.new_gip(dev, wcid);
                 let address = self.session.client(wcid);
@@ -2214,12 +2284,12 @@ impl State {
         };
         let asked = client.link_protected(&mut link, &mut |note| log_note(dev, wcid, note));
         if let Err(e) = asked {
-            dev_warn!(
+            limited!(dev_warn!(
                 dev,
                 "client {}: serial number request or Chatpad start not sent ({:?})\n",
                 wcid,
                 e
-            );
+            ));
         }
     }
 
@@ -2240,7 +2310,7 @@ impl State {
             .and_then(|c| KBox::new(c, GFP_KERNEL).map_err(Error::from));
         match client {
             Ok(c) => self.gip[usize::from(wcid - 1)] = Some(c),
-            Err(e) => dev_warn!(dev, "client {}: no GIP state ({:?})\n", wcid, e),
+            Err(e) => limited!(dev_warn!(dev, "client {}: no GIP state ({:?})\n", wcid, e)),
         }
     }
 
@@ -2268,13 +2338,13 @@ impl State {
             return;
         };
         if f.0 > 0 {
-            dev_info!(
+            limited!(dev_info!(
                 dev,
                 "client {}: {} data frames received, {} of them protected\n",
                 wcid,
                 f.0,
                 f.1
-            );
+            ));
         }
         *f = (0, 0);
     }
@@ -2300,13 +2370,13 @@ impl State {
             driver.types = false;
             driver.sound = None;
             if driver.light.take().is_some() {
-                dev_info!(dev, "client {}: Guide light removed\n", wcid);
+                limited!(dev_info!(dev, "client {}: Guide light removed\n", wcid));
             }
             if driver.supply.take().is_some() {
-                dev_info!(dev, "client {}: battery removed\n", wcid);
+                limited!(dev_info!(dev, "client {}: battery removed\n", wcid));
             }
             if let Some(pad) = driver.pad.take() {
-                dev_info!(
+                limited!(dev_info!(
                     dev,
                     "client {}: input device removed ({} reports, {} refused, {} rumble packets, {} failed)\n",
                     wcid,
@@ -2314,7 +2384,7 @@ impl State {
                     pad.refused,
                     pad.rumble_sent,
                     pad.rumble_failed
-                );
+                ));
             }
             // After its children.
             driver.controller = None;
@@ -2387,12 +2457,12 @@ impl State {
             } else {
                 pad.rumble_failed = pad.rumble_failed.wrapping_add(1);
                 if pad.rumble_failed == 1 {
-                    dev_warn!(
+                    limited!(dev_warn!(
                         dev,
                         "client {}: rumble packet not sent ({:?})\n",
                         wcid,
                         sent
-                    );
+                    ));
                 }
             }
             // The rest waits for the gap, or a test for its end.
@@ -2447,7 +2517,12 @@ impl State {
             );
             let reached = matches!(sent, Ok(true));
             if !reached {
-                dev_warn!(dev, "client {}: Guide light not sent ({:?})\n", wcid, sent);
+                limited!(dev_warn!(
+                    dev,
+                    "client {}: Guide light not sent ({:?})\n",
+                    wcid,
+                    sent
+                ));
             }
             let Some(light) = self.drivers[i].light.as_mut() else {
                 continue;
@@ -2581,14 +2656,19 @@ impl State {
             }
         }
         match sent {
-            Ok(true) => dev_info!(dev, "client {}: rumble stop sent {}\n", wcid, when),
-            other => dev_info!(
+            Ok(true) => limited!(dev_info!(
+                dev,
+                "client {}: rumble stop sent {}\n",
+                wcid,
+                when
+            )),
+            other => limited!(dev_info!(
                 dev,
                 "client {}: rumble stop {} not sent ({:?})\n",
                 wcid,
                 when,
                 other
-            ),
+            )),
         }
         reached
     }
@@ -2615,7 +2695,7 @@ impl State {
         }
         match self.closing.notice() {
             Notice::Begin => {
-                dev_info!(
+                limited!(dev_info!(
                     dev,
                     "system {}: switching off {} controllers\n",
                     match going {
@@ -2624,7 +2704,7 @@ impl State {
                         _ => "power-off",
                     },
                     self.session.client_count()
-                );
+                ));
                 for wcid in 1..=MAX_CLIENTS {
                     if self.present(wcid) {
                         self.drivers[usize::from(wcid - 1)].switch_off();
@@ -2661,14 +2741,18 @@ impl State {
                 let quiet = radio::quiesce(port).is_ok();
                 if quiet {
                     if let Err(e) = self.session.end_blink(port) {
-                        dev_warn!(dev, "the receiver may go on blinking ({:?})\n", e);
+                        limited!(dev_warn!(
+                            dev,
+                            "the receiver may go on blinking ({:?})\n",
+                            e
+                        ));
                     }
                 }
-                dev_info!(
+                limited!(dev_info!(
                     dev,
                     "no controller left, radio {}\n",
                     if quiet { "stopped" } else { "not reachable" }
-                );
+                ));
             } else {
                 self.prepare_sleep(dev, port, arm);
             }
@@ -2682,33 +2766,37 @@ impl State {
     /// the unbind, which follows unless the sleep is called off.
     fn prepare_sleep(&mut self, dev: &device::Device, port: &mut Port<'_>, arm: bool) {
         if let Err(e) = self.session.disable_pairing(port, now_ms()) {
-            dev_warn!(
+            limited!(dev_warn!(
                 dev,
                 "pairing not ended before sleep, the receiver will not wake the system ({:?})\n",
                 e
-            );
+            ));
             self.session.close_later(now_ms());
             return;
         }
         if !arm {
-            dev_info!(
+            limited!(dev_info!(
                 dev,
                 "no controller left, the receiver will not wake the system\n"
-            );
+            ));
             return;
         }
         match radio::arm_wake(port, &self.session.radio) {
             Ok(()) => {
                 self.closing.armed(true);
-                dev_info!(
+                limited!(dev_info!(
                     dev,
                     "no controller left, the receiver will wake the system (channel {})\n",
                     self.session.radio.current().index
-                );
+                ));
             }
             Err(e) => {
                 self.closing.armed(false);
-                dev_warn!(dev, "the receiver will not wake the system ({:?})\n", e);
+                limited!(dev_warn!(
+                    dev,
+                    "the receiver will not wake the system ({:?})\n",
+                    e
+                ));
             }
         }
     }
@@ -2723,14 +2811,17 @@ impl State {
             Stay::Reset => {
                 // Its radio does not come back otherwise. The reset unbinds
                 // the driver; the USB core may give up on it without a word.
-                dev_info!(dev, "sleep called off, resetting the receiver\n");
+                limited!(dev_info!(dev, "sleep called off, resetting the receiver\n"));
                 port.start_over();
                 Some(RESET_RETRY_MS)
             }
             Stay::Resume => {
                 // A controller not gone yet is still switched off
                 // (`disconnects`).
-                dev_info!(dev, "sleep called off, controllers may connect again\n");
+                limited!(dev_info!(
+                    dev,
+                    "sleep called off, controllers may connect again\n"
+                ));
                 None
             }
         }
@@ -2756,18 +2847,22 @@ impl State {
             self.session.close_later(now_ms());
         }
         match (seconds, done) {
-            (0, Ok(true)) => dev_info!(dev, "pairing off, as asked\n"),
+            (0, Ok(true)) => limited!(dev_info!(dev, "pairing off, as asked\n")),
             (0, Ok(false)) => {}
-            (_, Ok(true)) => dev_info!(dev, "pairing on for {} s, as asked\n", seconds),
+            (_, Ok(true)) => limited!(dev_info!(dev, "pairing on for {} s, as asked\n", seconds)),
             (_, Ok(false)) => {
-                dev_info!(dev, "pairing window ends in {} s now, as asked\n", seconds)
+                limited!(dev_info!(
+                    dev,
+                    "pairing window ends in {} s now, as asked\n",
+                    seconds
+                ))
             }
-            (_, Err(e)) => dev_warn!(
+            (_, Err(e)) => limited!(dev_warn!(
                 dev,
                 "pairing for {} s, as asked, failed ({:?})\n",
                 seconds,
                 e
-            ),
+            )),
         }
     }
 
@@ -2787,7 +2882,7 @@ impl State {
                 .as_mut()
                 .is_some_and(Controller::take_disconnect);
             if asked && present && driver.off.is_none() {
-                dev_info!(dev, "client {}: switching off, as asked\n", wcid);
+                limited!(dev_info!(dev, "client {}: switching off, as asked\n", wcid));
                 driver.switch_off();
                 // Its leaving says nothing about the channel.
                 self.channel.leaving(wcid);
@@ -2844,7 +2939,7 @@ impl State {
             }
             driver.types = types;
             if changed {
-                dev_info!(
+                limited!(dev_info!(
                     dev,
                     "client {}: a Chatpad on it may {}\n",
                     wcid,
@@ -2853,7 +2948,7 @@ impl State {
                     } else {
                         "not type any more"
                     }
-                );
+                ));
             }
             let mut link = ReceiverLink {
                 port,
@@ -2869,7 +2964,12 @@ impl State {
                 // since the last run. Does nothing if none runs.
                 client.stop_accessories(&mut link);
             } else if let Err(e) = client.accessories_allowed(&mut link) {
-                dev_warn!(dev, "client {}: Chatpad start not sent ({:?})\n", wcid, e);
+                limited!(dev_warn!(
+                    dev,
+                    "client {}: Chatpad start not sent ({:?})\n",
+                    wcid,
+                    e
+                ));
             }
         }
         wait
@@ -2906,12 +3006,12 @@ impl State {
                 IdlePoll::Never => continue,
                 IdlePoll::Wait(ms) => ms,
                 IdlePoll::Off => {
-                    dev_info!(
+                    limited!(dev_info!(
                         dev,
                         "client {}: idle for {} min, switching off\n",
                         wcid,
                         minutes
-                    );
+                    ));
                     driver.switch_off();
                     // Its leaving says nothing about the channel.
                     self.channel.leaving(wcid);
@@ -2938,12 +3038,12 @@ impl State {
             // The controllers are changing the channel.
             return Some(ms);
         }
-        dev_info!(
+        limited!(dev_info!(
             dev,
             "client {}: sent nothing for {} s, removed\n",
             wcid,
             client::SILENT_MS / 1000
-        );
+        ));
         self.session.give_up(wcid);
         // Its leaving says nothing about the channel.
         self.channel.leaving(wcid);
@@ -3024,7 +3124,11 @@ impl State {
             match self.drivers[i].off?.poll(now_ms()) {
                 PowerPoll::Wait(ms) => return Some(ms),
                 PowerPoll::Drop => {
-                    dev_info!(dev, "client {}: did not switch off, dropped\n", wcid);
+                    limited!(dev_info!(
+                        dev,
+                        "client {}: did not switch off, dropped\n",
+                        wcid
+                    ));
                     self.session.give_up(wcid);
                     self.handle(dev, port, Event::ClientLost(wcid), &[]);
                     return None;
@@ -3048,8 +3152,13 @@ impl State {
             };
             let sent = client.power_off(&mut link);
             match sent {
-                Ok(()) => dev_info!(dev, "client {}: power off sent\n", wcid),
-                Err(e) => dev_warn!(dev, "client {}: power off not sent ({:?})\n", wcid, e),
+                Ok(()) => limited!(dev_info!(dev, "client {}: power off sent\n", wcid)),
+                Err(e) => limited!(dev_warn!(
+                    dev,
+                    "client {}: power off not sent ({:?})\n",
+                    wcid,
+                    e
+                )),
             }
             if let Some(off) = self.drivers[i].off.as_mut() {
                 off.sent(sent.is_ok(), now_ms());
@@ -3125,12 +3234,12 @@ impl State {
         };
         let result = client.receive(body, &mut link, &mut |note| log_note(dev, wcid, note));
         if let Err(e) = result {
-            dev_warn!(
+            limited!(dev_warn!(
                 dev,
                 "client {}: sending to the receiver failed ({:?})\n",
                 wcid,
                 e
-            );
+            ));
         }
     }
 }
@@ -3224,89 +3333,94 @@ fn log_channel(dev: &device::Device, note: channel::Note<Error>) {
             dev_dbg!(dev, "alternates now {:?}\n", alternates)
         }
         N::AlternatesFailed(e) => {
-            dev_warn!(
+            limited!(dev_warn!(
                 dev,
                 "advertising new alternates failed ({:?}), trying again\n",
                 e
-            )
+            ))
         }
-        N::Staying(channel) => dev_info!(
+        N::Staying(channel) => limited!(dev_info!(
             dev,
             "channel {} stays busy, no quiet alternate to move to\n",
             channel
-        ),
+        )),
         N::GivenUp { to, error } => {
-            dev_warn!(dev, "move to channel {} given up ({:?})\n", to, error)
+            limited!(dev_warn!(
+                dev,
+                "move to channel {} given up ({:?})\n",
+                to,
+                error
+            ))
         }
         N::Told { wcid, channel, .. } => {
-            dev_info!(
+            limited!(dev_info!(
                 dev,
                 "client {}: told to move to channel {}\n",
                 wcid,
                 channel
-            )
+            ))
         }
-        N::NotTold { wcid, error } => dev_warn!(
+        N::NotTold { wcid, error } => limited!(dev_warn!(
             dev,
             "client {}: not told of the channel move ({:?})\n",
             wcid,
             error
-        ),
-        N::Scheduled { from, to } => dev_info!(
+        )),
+        N::Scheduled { from, to } => limited!(dev_info!(
             dev,
             "channel {} stays busy: move to channel {} scheduled\n",
             from,
             to
-        ),
-        N::NotScheduled { from, to, error } => dev_warn!(
+        )),
+        N::NotScheduled { from, to, error } => limited!(dev_warn!(
             dev,
             "channel {} stays busy: move to channel {} not scheduled ({:?}), switching late\n",
             from,
             to,
             error
-        ),
-        N::Answered { wcid, status } => dev_info!(
+        )),
+        N::Answered { wcid, status } => limited!(dev_info!(
             dev,
             "client {}: answered the channel move, status {}\n",
             wcid,
             status
-        ),
+        )),
         N::Moved {
             from,
             to,
             alternates,
-        } => dev_info!(
+        } => limited!(dev_info!(
             dev,
             "moved from channel {} to {}, alternates {:?}\n",
             from,
             to,
             alternates
-        ),
-        N::MoveFailed { to, error } => dev_warn!(
+        )),
+        N::MoveFailed { to, error } => limited!(dev_warn!(
             dev,
             "setting channel {} failed ({:?}), trying again\n",
             to,
             error
-        ),
-        N::Followed { wcid, channel, ms } => dev_info!(
+        )),
+        N::Followed { wcid, channel, ms } => limited!(dev_info!(
             dev,
             "client {}: followed to channel {} (heard after {} ms)\n",
             wcid,
             channel,
             ms
-        ),
-        N::NotHeard { wcid, channel } => dev_info!(
+        )),
+        N::NotHeard { wcid, channel } => limited!(dev_info!(
             dev,
             "client {}: not heard on channel {} yet\n",
             wcid,
             channel
-        ),
-        N::DidNotFollow { wcid, channel } => dev_warn!(
+        )),
+        N::DidNotFollow { wcid, channel } => limited!(dev_warn!(
             dev,
             "client {}: did not follow to channel {}; no move for 10 minutes\n",
             wcid,
             channel
-        ),
+        )),
     }
 }
 
@@ -3318,7 +3432,7 @@ fn log_note(dev: &device::Device, wcid: u8, note: Note) {
             product,
             firmware,
             ..
-        }) => dev_info!(
+        }) => limited!(dev_info!(
             dev,
             "client {}: announce {:04x}:{:04x}, firmware {}.{}.{}.{}\n",
             wcid,
@@ -3328,68 +3442,68 @@ fn log_note(dev: &device::Device, wcid: u8, note: Note) {
             firmware[1],
             firmware[2],
             firmware[3]
-        ),
-        Note::IdentifyRequested => dev_info!(dev, "client {}: identify requested\n", wcid),
+        )),
+        Note::IdentifyRequested => limited!(dev_info!(dev, "client {}: identify requested\n", wcid)),
         Note::IdentifyStalled => {
-            dev_info!(
+            limited!(dev_info!(
                 dev,
                 "client {}: identify transfer stalled, requesting it again\n",
                 wcid
-            )
+            ))
         }
         Note::IdentifyComplete(len) => {
-            dev_info!(
+            limited!(dev_info!(
                 dev,
                 "client {}: identify reply complete ({} bytes)\n",
                 wcid,
                 len
-            )
+            ))
         }
-        Note::PowerAndLed => dev_info!(dev, "client {}: power on and LED sent\n", wcid),
-        Note::Restarted => dev_info!(dev, "client {}: announce again, starting over\n", wcid),
-        Note::AnnounceIgnored => dev_info!(
+        Note::PowerAndLed => limited!(dev_info!(dev, "client {}: power on and LED sent\n", wcid)),
+        Note::Restarted => limited!(dev_info!(dev, "client {}: announce again, starting over\n", wcid)),
+        Note::AnnounceIgnored => limited!(dev_info!(
             dev,
             "client {}: announce after input startup ignored\n",
             wcid
-        ),
-        Note::AuthStarted(n) => dev_info!(dev, "client {}: authentication attempt {}\n", wcid, n),
-        Note::AuthStalled => dev_info!(dev, "client {}: authentication stalled\n", wcid),
-        Note::AuthFailed(e) => dev_warn!(dev, "client {}: authentication failed ({:?})\n", wcid, e),
-        Note::AuthGivenUp => dev_warn!(dev, "client {}: authentication given up\n", wcid),
-        Note::AuthDoneWithout => dev_warn!(
+        )),
+        Note::AuthStarted(n) => limited!(dev_info!(dev, "client {}: authentication attempt {}\n", wcid, n)),
+        Note::AuthStalled => limited!(dev_info!(dev, "client {}: authentication stalled\n", wcid)),
+        Note::AuthFailed(e) => limited!(dev_warn!(dev, "client {}: authentication failed ({:?})\n", wcid, e)),
+        Note::AuthGivenUp => limited!(dev_warn!(dev, "client {}: authentication given up\n", wcid)),
+        Note::AuthDoneWithout => limited!(dev_warn!(
             dev,
             "client {}: authentication given up; the gamepad works without, its link is not encrypted\n",
             wcid
-        ),
-        Note::HeadsetWithout => dev_warn!(
+        )),
+        Note::HeadsetWithout => limited!(dev_warn!(
             dev,
             "client {}: the headset plays without authentication, its link is not encrypted and its microphone stays off\n",
             wcid
-        ),
-        Note::AuthDisabled => dev_warn!(
+        )),
+        Note::AuthDisabled => limited!(dev_warn!(
             dev,
             "client {}: authentication off (crypto self-test failed)\n",
             wcid
-        ),
+        )),
         Note::KeyInstalled => {
-            dev_info!(dev, "client {}: authenticated, link key installed\n", wcid)
+            limited!(dev_info!(dev, "client {}: authenticated, link key installed\n", wcid))
         }
         Note::SerialRequested(n) => {
             dev_dbg!(dev, "client {}: serial number requested ({})\n", wcid, n)
         }
         Note::SerialKnown(len) => {
-            dev_info!(
+            limited!(dev_info!(
                 dev,
                 "client {}: serial number read ({} characters)\n",
                 wcid,
                 len
-            )
+            ))
         }
         Note::SerialNone(why) => {
-            dev_info!(dev, "client {}: no serial number ({:?})\n", wcid, why)
+            limited!(dev_info!(dev, "client {}: no serial number ({:?})\n", wcid, why))
         }
-        Note::SetupSilent => dev_info!(dev, "client {}: does not say what controls it has\n", wcid),
-        Note::SetupKnown => dev_info!(dev, "client {}: said what controls it has\n", wcid),
+        Note::SetupSilent => limited!(dev_info!(dev, "client {}: does not say what controls it has\n", wcid)),
+        Note::SetupKnown => limited!(dev_info!(dev, "client {}: said what controls it has\n", wcid)),
         Note::AccessoryAsked(n) => {
             dev_dbg!(
                 dev,
@@ -3433,45 +3547,45 @@ fn event_name(event: Event) -> &'static str {
 /// Client addresses appear only as their last byte in logs.
 fn log_outcome(dev: &device::Device, outcome: Outcome) {
     match outcome {
-        Outcome::PairingOn => dev_info!(dev, "pair button: pairing on for 60 s\n"),
-        Outcome::PairingAlreadyOn => dev_info!(dev, "pair button: pairing already on\n"),
+        Outcome::PairingOn => limited!(dev_info!(dev, "pair button: pairing on for 60 s\n")),
+        Outcome::PairingAlreadyOn => limited!(dev_info!(dev, "pair button: pairing already on\n")),
         Outcome::PairResponse {
             last,
             pairing_ended,
-        } => dev_info!(
+        } => limited!(dev_info!(
             dev,
             "pair request from ..:{:02x}: pair response sent{}\n",
             last,
             if pairing_ended { ", pairing off" } else { "" }
-        ),
+        )),
         Outcome::Associated {
             wcid,
             last,
             repeat_of: None,
-        } => dev_info!(dev, "association request from ..:{:02x}: client {} added, response sent\n", last, wcid),
+        } => limited!(dev_info!(dev, "association request from ..:{:02x}: client {} added, response sent\n", last, wcid)),
         Outcome::Associated {
             wcid,
             last,
             repeat_of: Some(old),
-        } => dev_info!(
+        } => limited!(dev_info!(
             dev,
             "repeated association request from ..:{:02x}: client {} removed, added as {}, response sent\n",
             last,
             old,
             wcid
-        ),
-        Outcome::Removed(wcid) => dev_info!(dev, "client {} left: removed\n", wcid),
-        Outcome::UnknownLoss(wcid) => dev_info!(dev, "loss of unknown client {}\n", wcid),
+        )),
+        Outcome::Removed(wcid) => limited!(dev_info!(dev, "client {} left: removed\n", wcid)),
+        Outcome::UnknownLoss(wcid) => limited!(dev_info!(dev, "loss of unknown client {}\n", wcid)),
         Outcome::EncryptionEnabled(wcid) => {
-            dev_info!(dev, "client {}: encryption request: encryption enabled\n", wcid)
+            limited!(dev_info!(dev, "client {}: encryption request: encryption enabled\n", wcid))
         }
-        Outcome::EarlyEncryptionRequest(wcid) => dev_info!(
+        Outcome::EarlyEncryptionRequest(wcid) => limited!(dev_info!(
             dev,
             "client {}: encryption request without a link key ignored\n",
             wcid
-        ),
+        )),
         Outcome::UnknownEncryptionRequest(wcid) => {
-            dev_info!(dev, "encryption request of unknown client {}\n", wcid)
+            limited!(dev_info!(dev, "encryption request of unknown client {}\n", wcid))
         }
         Outcome::Data => {}
     }

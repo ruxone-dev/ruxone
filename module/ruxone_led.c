@@ -171,8 +171,8 @@ int ruxone_led_new(struct ruxone_shim *shim,
 		return err;
 	}
 
-	dev_info(&intf->dev, "client %u: Guide light %s registered\n", client,
-		 led->name);
+	dev_info_ratelimited(&intf->dev, "client %u: Guide light %s registered\n", client,
+			     led->name);
 	*out = led;
 	return 0;
 }
