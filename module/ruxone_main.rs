@@ -1538,6 +1538,7 @@ impl Shared {
                         let idle = state.idle(dev);
                         let silent = state.silent(dev, &mut port);
                         let auth = state.authenticate(dev, &mut port);
+                        let encrypt = state.encrypt(dev, &mut port);
                         let next = match ticked {
                             Ok((closed, next)) => {
                                 if closed {
@@ -1561,7 +1562,7 @@ impl Shared {
                         // Look again once a minute at the latest.
                         let next = [
                             next, rumble, lights, headsets, closing, channels, off, chatpads, idle,
-                            silent, auth,
+                            silent, auth, encrypt,
                         ]
                         .into_iter()
                         .flatten()
@@ -3052,9 +3053,27 @@ impl State {
         Some(1)
     }
 
-    /// Go on with the authentication of gamepads and headsets that stopped
-    /// answering.
-    /// Returns when to look again.
+    /// Repeat a failed command that encrypts a controller's link. Returns when
+    /// to look again.
+    fn encrypt(&mut self, dev: &device::Device, port: &mut Port<'_>) -> Option<u64> {
+        if !self.closing.is_open() {
+            return None;
+        }
+        let off = (0u16..)
+            .zip(self.drivers.iter())
+            .filter(|(_, d)| d.off.is_some())
+            .fold(0, |mask, (i, _)| mask | 1 << i);
+        match self.session.encrypt_due(off, now_ms()) {
+            Ok(wcid) => {
+                self.handle(dev, port, Event::EncryptionRequest(wcid), &[]);
+                Some(1)
+            }
+            Err(next) => next,
+        }
+    }
+
+    /// Go on with the messages and the authentication of controllers that
+    /// stopped answering. Returns when to look again.
     fn authenticate(&mut self, dev: &device::Device, port: &mut Port<'_>) -> Option<u64> {
         if !self.closing.is_open() {
             return None;
