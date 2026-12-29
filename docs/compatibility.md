@@ -72,6 +72,19 @@ Not tried on a real PC: Secure Boot, updates to a newer version, distributions o
 
 During this run the desktop reported a wrong state of the receiver for a moment on two of the replugs and after the sleep, for example that it was removed. The driver was fine. The cause was in `ruxoned`. With a fixed version (ruxone-us 73975c8) on the same day, five more replugs and a sleep gave no wrong report.
 
+2026-12-29, the packages of ruxone 0.2.0 before their release, with `ruxoned` 0.2.2 and the apps 0.1.1, on the same PC with the Series S and the Xbox One, one after the other:
+
+| Part | Result |
+| --- | --- |
+| Switched off by the driver and on again, ten times with each controller | 20 of 20 connected and authenticated with one press of the Xbox button |
+| Button A held while the driver switched the controller off | Released after 0.1 s with each |
+| Rumble and Guide light | Worked on each |
+| The receiver unplugged and plugged in again, with the Series S | The receiver was ready, and the controller worked again |
+| One short sleep with waking switched on | The Xbox button of the Series S woke the PC, and button A arrived |
+| A deadzone changed just before the desktop app was closed | The last value was saved |
+
+The kernel logged no warning of the driver, also none about a deprecated workqueue. Not part of this run: pairing, a headset, and the faults that the other changes of 0.2.0 are for, such as lost messages.
+
 Not part of these runs: the restart of a receiver that stopped answering.
 
 ## On a laptop with the Arch and Ubuntu packages
