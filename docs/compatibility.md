@@ -93,7 +93,7 @@ The kernel logged no warning of the driver, also none about a deprecated workque
 | Sleep with both controllers on and waking switched on | One sleep passed: the Xbox button of the Series S woke the PC, and the receiver was ready about 4 s later. One other sleep ended without a picture, and the PC had to be restarted. The cause is not known: the log ends where the sleep begins. The same PC has had graphics faults around a sleep without this module, too. A third try never slept, because another device sent a wake signal |
 | The receiver unplugged and plugged in again | Ready after 3.6 s, and button A arrived |
 
-The kernel logged no warning of the driver.
+The test found no fault of the driver in the log. The log of the failed sleep ends where the sleep begins.
 
 Not part of these runs: the restart of a receiver that stopped answering.
 
