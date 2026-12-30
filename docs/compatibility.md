@@ -85,6 +85,16 @@ During this run the desktop reported a wrong state of the receiver for a moment 
 
 The kernel logged no warning of the driver, also none about a deprecated workqueue. Not part of this run: pairing, a headset, and the faults that the other changes of 0.2.0 are for, such as lost messages.
 
+2026-12-30, the packages of ruxone 0.2.1 before their release, with `ruxoned` 0.3.0 and the apps 0.2.0, on the same PC (kernel 7.3.9, NVIDIA graphics) with the Series S and the Xbox One at once. The code of the module is the same as in 0.2.0:
+
+| Part | Result |
+| --- | --- |
+| Name, profile, deadzone and Guide light of each controller, after both were off and on, after a restart of `ruxoned` and after a sleep | Each controller had its own again, and the left stick of the Series S worked |
+| Sleep with both controllers on and waking switched on | One sleep passed: the Xbox button of the Series S woke the PC, and the receiver was ready about 4 s later. One other sleep ended without a picture, and the PC had to be restarted. The cause is not known: the log ends where the sleep begins. The same PC has had graphics faults around a sleep without this module, too. A third try never slept, because another device sent a wake signal |
+| The receiver unplugged and plugged in again | Ready after 3.6 s, and button A arrived |
+
+The kernel logged no warning of the driver.
+
 Not part of these runs: the restart of a receiver that stopped answering.
 
 ## On a laptop with the Arch and Ubuntu packages
