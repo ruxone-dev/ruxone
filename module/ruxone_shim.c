@@ -30,7 +30,7 @@
 
 #include "ruxone_shim.h"
 
-MODULE_VERSION("0.2.0");
+MODULE_VERSION("0.2.1");
 
 #define RUXONE_IN_EPS 2
 /*

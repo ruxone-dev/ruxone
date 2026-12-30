@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1 (2026-12-30)
+
+Only the packages changed. The driver itself is the same as in 0.2.0. On Ubuntu, a kernel update now goes through without ruxone: the receiver works on the new kernel only after two commands, which the update prints (README, "Kernel updates on Ubuntu").
+
+### Fixes
+
+- Let kernel updates on Ubuntu go through [3fb3185]
+- Keep the installation on Ubuntu with Secure Boot from hanging [5ad96a2]
+
+<!-- commits up to 33488eb39bcec062aa15f90182b59c7c63b148a8 -->
+
 ## 0.2.0 (2026-12-29)
 
 Install it, then restart the PC: until then the old driver stays loaded. Tried on one Arch Linux PC with the slim receiver, a Series S and an Xbox One. What is marked hardware-unverified was tried with simulated devices only.
