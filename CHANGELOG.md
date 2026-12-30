@@ -2,7 +2,7 @@
 
 ## 0.2.1 (2026-12-30)
 
-Only the packages changed. The driver itself is the same as in 0.2.0.
+Only the packages changed. The driver itself is the same as in 0.2.0. On Ubuntu, a kernel update now goes through without ruxone: the receiver works on the new kernel only after two commands, which the update prints (README, "Kernel updates on Ubuntu").
 
 ### Fixes
 
